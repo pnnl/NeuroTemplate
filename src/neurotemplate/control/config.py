@@ -178,8 +178,8 @@ class ControlConfig(TimedWindows):
                        "patience": int(solver["patience"]), "max_iters": int(solver["max_iters"])}
 
     def validate(self) -> None:
-        # Deferred import: policy.py pulls in Neuromancer, and config is
-        # imported by the CLI before anything else.
+        # Deferred import: policy.py pulls in torch, and config is imported
+        # by the CLI before anything else.
         from neurotemplate.control.losses import parse_losses
         from neurotemplate.control.policy import (
             POLICY_BOUND_METHODS, POLICY_NONLIN, policy_catalog,

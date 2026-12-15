@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import os
 import sys
-import warnings
 from importlib import import_module
 from typing import Optional
 
@@ -56,13 +55,6 @@ def _help_text() -> str:
 
 def main(argv: Optional[list[str]] = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-
-    # Dependencies' import-time noise (a deprecated alias) is not the user's
-    # to act on, and every line of it lands in an agent's context. The
-    # library's own warnings, and the user's hooks', still show.
-    for package in ("tensorly", "neuralop", "torch_harmonics"):
-        warnings.filterwarnings("ignore", category=DeprecationWarning, module=package)
-        warnings.filterwarnings("ignore", category=FutureWarning, module=package)
 
     if not argv or argv[0] in ("-h", "--help"):
         print(_help_text())

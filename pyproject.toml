@@ -5,7 +5,6 @@ description = "A template for system identification and differentiable predictiv
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "beartype>=0.22.3",
     "matplotlib>=3.10.7",
     "mlflow>=3.9.0",
     "numpy>=2.2.6",
@@ -43,13 +42,10 @@ prep = [
 ]
 dev = [
     "pytest>=8.0",
+    # Runtime type checks, on only with RUNTIME_TYPING set (`neurotemplate._typing`).
+    "beartype>=0.22.3",
     "neurotemplate[prep]",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-
-[tool.uv.workspace]
-members = [
-    "temp",
-]

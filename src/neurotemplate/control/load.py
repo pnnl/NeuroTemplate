@@ -9,7 +9,6 @@ Freezing is explicit here: the dynamics is held fixed while the policy trains
 from __future__ import annotations
 
 
-import mlflow
 import torch
 
 from neurotemplate.common.tracking import CHECKPOINT
@@ -64,7 +63,8 @@ def load_frozen_dynamics(
 def latest_model_run() -> str:
     """The most recent finished sys-id run in the tracking store. Only those log
     `norm_type`, so it tells them from the control runs beside them."""
-    runs = mlflow.search_runs(search_all_experiments=True,
+    from neurotemplate.common.tracking import load_mlflow
+    runs = load_mlflow().search_runs(search_all_experiments=True,
                               filter_string="attributes.status = 'FINISHED'",
                               order_by=["attributes.start_time DESC"])
     if "params.norm_type" in runs.columns:

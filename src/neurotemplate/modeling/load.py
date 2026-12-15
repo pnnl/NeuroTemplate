@@ -13,14 +13,12 @@ from pathlib import Path
 from typing import Optional, Union
 from urllib.parse import urlparse
 
-import mlflow
 import torch
-from mlflow.exceptions import MlflowException
 
 from neurotemplate.modeling.config import ModelingConfig
 from neurotemplate.common.config import ConfigError, dict_to_dataclass, _parse_value
 from neurotemplate.common.data_utils import check_complete, load_split
-from neurotemplate.common.tracking import CHECKPOINT
+from neurotemplate.common.tracking import CHECKPOINT, load_mlflow
 from neurotemplate.modeling.experiment import resolve_device, set_seeds
 from neurotemplate.modeling.heads import HeadStack
 from neurotemplate.modeling.dynamics import get_dynamics
@@ -35,6 +33,8 @@ from neurotemplate._typing import beartype
 def _get_run(run_id: str):
     """The run, or a refusal saying where it was looked for: the store is relative to the
     working directory, so the usual cause is running from outside the project."""
+    mlflow = load_mlflow()
+    from mlflow.exceptions import MlflowException
     try:
         return mlflow.get_run(run_id)
     except MlflowException as error:

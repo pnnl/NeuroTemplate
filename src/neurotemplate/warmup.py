@@ -2,7 +2,7 @@
 
 The first time a new environment opens a file, it is slow: Python writes its bytecode,
 and on a managed machine a malware scanner reads every new library before it may load.
-Across the 1-2 GB that torch, Neuromancer and MLflow install, that is a minute or more,
+Across the gigabyte or so that torch and MLflow install, that is a minute or more,
 and without this it lands on the first few runs: a column listing that should take a
 second takes a minute. Here it lands in setup, where it is expected.
 

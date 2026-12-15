@@ -18,7 +18,7 @@ from neurotemplate.common.config import config_line, load_config_from_cli, MODEL
 from neurotemplate.common.data_file import check_roles
 from neurotemplate.modeling.config import ModelingConfig
 
-# torch, neuromancer and mlflow are imported in `main`, after the column roles are
+# torch and mlflow are imported in `main`, after the column roles are
 # checked: on a fresh install they take a minute to load, and an unassigned or
 # misspelled column should not wait on them.
 

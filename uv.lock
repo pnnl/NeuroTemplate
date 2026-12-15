@@ -1420,7 +1420,6 @@ name = "neurotemplate"
 version = "0.2.0"
 source = { editable = "." }
 dependencies = [
-    { name = "beartype" },
     { name = "matplotlib" },
     { name = "mlflow" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1435,6 +1434,7 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "beartype" },
     { name = "pytest" },
     { name = "statsmodels" },
 ]
@@ -1444,7 +1444,7 @@ prep = [
 
 [package.metadata]
 requires-dist = [
-    { name = "beartype", specifier = ">=0.22.3" },
+    { name = "beartype", marker = "extra == 'dev'", specifier = ">=0.22.3" },
     { name = "matplotlib", specifier = ">=3.10.7" },
     { name = "mlflow", specifier = ">=3.9.0" },
     { name = "neurotemplate", extras = ["prep"], marker = "extra == 'dev'" },

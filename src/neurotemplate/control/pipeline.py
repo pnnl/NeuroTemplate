@@ -13,7 +13,6 @@ from time import perf_counter as tic
 from typing import Optional
 
 import torch
-from matplotlib import rc_context
 
 from neurotemplate.common.fit import fit
 
@@ -46,7 +45,7 @@ from neurotemplate.control.windows import (
     scored_steps,
 )
 from neurotemplate.hooks import load_control_hooks
-from neurotemplate.modeling.plotting import PLOT_STYLE, unique_day_dir
+from neurotemplate.modeling.plotting import styled, unique_day_dir
 
 from neurotemplate._typing import beartype
 
@@ -314,7 +313,7 @@ def _control_metrics_dict(results: ControlResults) -> dict:
     }
 
 
-@rc_context(PLOT_STYLE)
+@styled
 @beartype
 def plot_closed_loop(
     cfg,

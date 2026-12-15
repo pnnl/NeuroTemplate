@@ -25,11 +25,9 @@ from typing import Optional
 
 from neurotemplate._typing import beartype
 
-import mlflow
-
 from neurotemplate.metrics.card import RESULTS_DIR
 from neurotemplate.metrics.run_summary import write_run_summary
-from neurotemplate.common.tracking import save_checkpoint, tracked_run
+from neurotemplate.common.tracking import load_mlflow, save_checkpoint, tracked_run
 from neurotemplate.modeling.experiment import resolve_device, set_seeds, set_threads
 
 from neurotemplate.control.config import ControlConfig
@@ -93,7 +91,7 @@ def train_control(cfg: ControlConfig,
     cfg.seed = set_seeds(cfg.seed)
 
     # Point MLflow at the sys-id tracking store *before* loading the run.
-    mlflow.set_tracking_uri(cfg.location)
+    load_mlflow().set_tracking_uri(cfg.location)
     cfg.sysid_run_id = cfg.sysid_run_id or latest_model_run()
 
     dyn_sys, dyn_node, sysid_cfg, nm_mapping, sysid_stats = (
