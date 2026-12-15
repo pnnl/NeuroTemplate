@@ -10,7 +10,6 @@ import os
 import shutil
 import time
 
-import mlflow
 import numpy as np
 import torch
 
@@ -94,7 +93,8 @@ class MLFlowLogger(BasicLogger):
                  stdout=('nstep_dev_loss','loop_dev_loss','best_loop_dev_loss',
                          'nstep_dev_ref_loss','loop_dev_ref_loss'),
                  logout=None, nested=False, save_weights=True):
-        self._mlflow = mlflow
+        from neurotemplate.common.tracking import load_mlflow   # on first use, not on import
+        self._mlflow = load_mlflow()
         self._mlflow.set_tracking_uri(args.location)
         self._mlflow.set_experiment(args.exp)
 

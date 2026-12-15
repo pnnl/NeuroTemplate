@@ -1,19 +1,35 @@
 """The MLflow run behind one `nt ... train` invocation, opened and closed in one place.
 
-`RunLogger` is Neuromancer's `MLFlowLogger` with the single-item calls the
+`RunLogger` is `nm.loggers.MLFlowLogger` with the single-item calls the
 pipelines need made public, so nothing reaches into its private `_mlflow`.
+MLflow itself loads when a run opens, not on import (`load_mlflow`).
 Functions that log take a `RunLog` — the surface they call — so a test can
 hand them a double that records instead of opening an MLflow run.
 """
 
 from __future__ import annotations
 
+import logging
 import shutil
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Optional, Protocol, Union, runtime_checkable
 
 from neurotemplate.nm.loggers import MLFlowLogger
+
+
+def load_mlflow():
+    """`mlflow`, imported on first use: it is a second of every command's start, and
+    only the ones that read or write the tracking store need it.
+
+    MLflow narrates its own bookkeeping at INFO: forty lines of database migration
+    on a project's first run, and a line for each experiment it creates. None of it
+    is the user's to act on; its warnings still show. Set after `import mlflow`,
+    which sets these levels itself."""
+    import mlflow
+    for name in ("mlflow", "alembic"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    return mlflow
 
 
 @runtime_checkable
@@ -74,10 +90,9 @@ def tracked_run(
     the logger's own `clean_up`, which also removes `savedir` — anything to
     keep must be logged to MLflow before the block ends.
 
-    `save_weights=False` stops Neuromancer's Trainer from writing its own
-    checkpoints at the end of `train()` — among them a pickled `best_model.pth`
-    that nothing reads. Each pipeline writes `best_model_state_dict.pth`
-    itself (`save_checkpoint`).
+    `save_weights=False` keeps the logger from pickling the whole model at the
+    end; each pipeline writes `best_model_state_dict.pth` itself
+    (`save_checkpoint`).
     """
     logger = RunLogger(
         args=cfg,
@@ -98,15 +113,15 @@ def tracked_run(
 
 
 def artifact_file(run_id: str, name: str) -> Path:
-    """Where a finished run's artifact `name` is on disk, for a closing summary.
+    """Where a finished run's artifact `name` is on disk, for a closing summary:
+    relative to the working directory when it is under it, as it is in a project.
 
     Training writes the reportcard in a scratch `savedir` that the run removes
     once it is logged, so the artifact directory is the one place it stays.
     """
-    import mlflow
-
-    uri = mlflow.get_run(run_id).info.artifact_uri
-    return Path(uri.removeprefix("file://")) / name
+    uri = load_mlflow().get_run(run_id).info.artifact_uri
+    path = Path(uri.removeprefix("file://")) / name
+    return path.relative_to(Path.cwd()) if path.is_relative_to(Path.cwd()) else path
 
 
 #: The one checkpoint a run carries: the trained Problem's state_dict.

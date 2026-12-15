@@ -2,7 +2,8 @@
 
 `beartype` decorates functions with runtime type checks, but only when the
 `RUNTIME_TYPING` environment variable is set. Otherwise it is a no-op
-passthrough so production runs pay no per-call overhead. Import it as:
+passthrough so production runs pay no per-call overhead. beartype itself is in
+the `dev` extra. Import it as:
 
     from neurotemplate._typing import beartype
 """

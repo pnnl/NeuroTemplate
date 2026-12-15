@@ -1,7 +1,8 @@
+import functools
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-from pathlib import Path
 from typing import Optional
 
 from neurotemplate.common.data_utils import axis_label
@@ -13,10 +14,21 @@ from neurotemplate._typing import beartype
 # ---------------------- Plotting ---------------------- #
 
 # Publication-friendly defaults for every plot the library draws. Applied per
-# plotting entry point (`plt.rc_context(PLOT_STYLE)`), never on import, so
-# importing the library leaves the caller's matplotlib settings alone.
-# Individual calls can still override via linewidth=.
+# plotting entry point (`styled`), never on import, so importing the library
+# leaves the caller's matplotlib settings alone. Individual calls can still
+# override via linewidth=.
 PLOT_STYLE = {"lines.linewidth": 4, "text.usetex": False, "font.family": "serif"}
+
+
+def styled(draw):
+    """Run `draw` under PLOT_STYLE. pyplot loads on the first plot, not on import:
+    a run with `plot: false` never pays for it."""
+    @functools.wraps(draw)
+    def styled_draw(*args, **kwargs):
+        import matplotlib.pyplot as plt
+        with plt.rc_context(PLOT_STYLE):
+            return draw(*args, **kwargs)
+    return styled_draw
 
 # Fixed-order categorical palette for synthetic-scenario state lines, plus the
 # muted tones used for the ambient signal, rollout boundary, and gridlines.
@@ -51,7 +63,7 @@ def unique_day_dir(base_dir: Path, day_name: str) -> Path:
 
 
 # Plot predicted vs. true signals and log artifacts when a logger is provided.
-@plt.rc_context(PLOT_STYLE)
+@styled
 @beartype
 def plot_predictions(
     cfg,
@@ -60,6 +72,8 @@ def plot_predictions(
     run_dir: str,
     logger: Optional[RunLog] = None,
 ) -> None:
+    import matplotlib.pyplot as plt
+
     sub_plot = getattr(load_modeling_hooks(cfg), "sub_plot", lambda df, column: None)
 
     def log_artifact(path: str, artifact_path: Optional[str] = None) -> None:
@@ -149,7 +163,7 @@ def plot_predictions(
         plt.close(fig)
 
 
-@plt.rc_context(PLOT_STYLE)
+@styled
 def plot_synthetic(
     traces: list[dict],
     run_dir: str,
@@ -175,6 +189,8 @@ def plot_synthetic(
         freq_s: seconds per timestep, for the x axis.
         n_plot: max instances drawn per scenario.
     """
+    import matplotlib.pyplot as plt
+
     plot_dir = Path(run_dir)
     plot_dir.mkdir(parents=True, exist_ok=True)
 
