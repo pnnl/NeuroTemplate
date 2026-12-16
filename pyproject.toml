@@ -3,13 +3,12 @@ name = "NeuroTemplate"
 version = "0.2.0"
 description = "A template for system identification and differentiable predictive control."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "matplotlib>=3.10.7",
     "mlflow>=3.9.0",
     "numpy>=2.2.6",
-    # ONNX export (neurotemplate.export). onnxruntime 1.24 ships no cp310
-    # wheels, and this project still supports 3.10.
+    # ONNX export (neurotemplate.export)
     "onnx>=1.17",
     "onnxruntime>=1.20,<1.24",
     "onnxscript>=0.5",
