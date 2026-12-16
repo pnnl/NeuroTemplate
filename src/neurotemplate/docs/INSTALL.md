@@ -5,7 +5,7 @@ holds your data, hook files and configs. The library is installed from the
 tip of `main` on [GitHub](https://github.com/pnnl/NeuroTemplate), which is
 kept stable to develop against.
 
-It needs Python 3.10 or newer. These instructions use
+It needs Python 3.11 or newer. These instructions use
 [uv](https://docs.astral.sh/uv/); plain pip works too.
 
 ## As a dependency
