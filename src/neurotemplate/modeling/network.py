@@ -429,7 +429,7 @@ class Fit:
     termination: str = "gradient tolerance"
     n_iter: int = 0
     #: The largest gradient component of −log L at the end, in the optimizer's
-    #: coordinates (what its gradient tolerance tests); infinite if not finite.
+    #: coordinates (what its gradient tolerance tests).
     grad_norm: float = math.nan
 
     @property
@@ -478,7 +478,7 @@ def default_start(network: Network) -> dict[str, float]:
 
 
 class FitFailed(ValueError):
-    """The likelihood or its curvature went non-finite: no fit to report."""
+    """A non-finite start, likelihood, gradient or curvature prevented a fit."""
 
 
 #: The optimizer sees each log-parameter through `LOG_LIMIT · tanh(θ / LOG_LIMIT)`,
@@ -502,7 +502,10 @@ def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] 
     """
     values = default_start(network)
     values.update({k: v for k, v in (start or {}).items() if k in values})
-    k = len(network.free_names())
+    free = network.free_names()
+    if any(not math.isfinite(values[name]) for name in free):
+        raise FitFailed(f"{network.name}: non-finite starting value")
+    k = len(free)
     hidden = torch.zeros(hidden_count(network) * len(data), dtype=DTYPE)
     raw = torch.cat([LOG_LIMIT * torch.atanh(pack(network, values) / LOG_LIMIT), hidden])
     raw.requires_grad_(True)
@@ -516,7 +519,7 @@ def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] 
                                   history_size=20, line_search_fn="strong_wolfe")
 
     def closure():
-        optimizer.zero_grad()
+        optimizer.zero_grad(set_to_none=True)
         # A trial step into a degenerate network — a node so decoupled that
         # A_c is singular to working precision, and the Lyapunov solve with
         # it — is reported as far worse than anything seen, so the line
@@ -531,14 +534,17 @@ def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] 
         # A finite loss can still carry a NaN gradient (an eigen-decomposition
         # at a repeated root); one NaN step would leave every parameter NaN.
         if not torch.isfinite(raw.grad).all():
-            optimizer.zero_grad()
+            optimizer.zero_grad(set_to_none=True)
             return torch.tensor(1e12, dtype=DTYPE)
         return loss
 
     optimizer.step(closure)
     state = optimizer.state[raw]
     closure()  # the end point's gradient, for the record
-    grad_norm = math.inf if raw.grad is None else float(raw.grad.abs().max())
+    # Rejected trial steps leave no gradient. At the endpoint this is a failed fit.
+    if raw.grad is None:
+        raise FitFailed(f"{network.name}: non-finite likelihood or gradient at the fit")
+    grad_norm = float(raw.grad.abs().max())
     if state["n_iter"] >= max_iter:
         termination = "iteration cap"
     elif state["func_evals"] >= max_eval:
@@ -555,6 +561,8 @@ def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] 
     except torch.linalg.LinAlgError:
         raise FitFailed(f"{network.name}: the likelihood's curvature is not finite "
                         "at the fit") from None
+    if not math.isfinite(result.log_likelihood):
+        raise FitFailed(f"{network.name}: non-finite likelihood at the fit")
     return replace(result, termination=termination, n_iter=int(state["n_iter"]),
                    grad_norm=grad_norm)
 
@@ -628,15 +636,24 @@ class Multistart:
         """JSON-ready: the verdict, and each start with how its fit ended."""
         def number(x):
             return None if not math.isfinite(x) else x
+
+        starts = []
+        for start, fit in zip(self.starts, self.fits):
+            values = {k: number(v) for k, v in start.items()}
+            entry = {"start": values, "finite": fit is not None}
+            if fit is not None:
+                entry.update(termination=fit.termination, objective=-fit.log_likelihood,
+                             grad_norm=number(fit.grad_norm), n_iter=fit.n_iter,
+                             at_limit=at_limit(fit))
+            starts.append(entry)
+
+        best = self.best
         return {"network": self.network.name, "threads": self.threads,
                 "tolerance": self.tolerance, "agree": self.agree,
                 "spread": number(self.spread), "capped": len(self.capped),
                 "parameter_ratios": self.parameter_ratios(),
-                "best_log_likelihood": None if self.best is None else self.best.log_likelihood,
-                "starts": [{"start": start, "finite": f is not None} | ({} if f is None else {
-                    "termination": f.termination, "objective": -f.log_likelihood,
-                    "grad_norm": number(f.grad_norm), "n_iter": f.n_iter,
-                    "at_limit": at_limit(f)}) for start, f in zip(self.starts, self.fits)]}
+                "best_log_likelihood": None if best is None else best.log_likelihood,
+                "starts": starts}
 
 
 def multistart(network: Network, data: list[Series], starts: list[dict[str, float]],

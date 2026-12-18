@@ -1,6 +1,8 @@
 """RC networks fitted by Kalman maximum likelihood, and the ladder over them."""
 
+import json
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -409,7 +411,6 @@ def test_a_family_finds_only_its_own_params():
 
 def test_params_can_name_the_file_a_fit_writes(tmp_path, monkeypatch):
     """A path is read when the model is built, so the fit can run first."""
-    import json
     decl = {"nodes": {"Ti": 1.0}, "edges": {"Ti-ambient": 2.0}, "inputs": {HEAT: {"Ti": 1.0}},
             "noise": {"Ti": 0.1, "sensor": 0.1}}
     from neurotemplate.modeling.dynamics import get_dynamics
@@ -570,7 +571,6 @@ RESOLVED = (2.0, 0.1)
 
 def _record(fits):
     """Select over `fits` (a missing rung fails), and the record both ways."""
-    import json
     from neurotemplate.modeling.cli.data import decision_lines
 
     def fit_rung(rung, parents):
@@ -616,7 +616,7 @@ def test_a_failed_fit_is_recorded_and_the_ladder_goes_on():
         "TiTe": _fit_stub(50.0, 8, [RESOLVED, (10.0, 1.0)])})
     assert selection.chosen == "TiTe" and record[0]["test"]["promoted"]
     assert {"child": "TiTm", "fit": "failed", "eligible": False} in record[0]["children"]
-    assert "TiTm: fit failed (non-finite likelihood or curvature); not eligible." in text
+    assert "TiTm: fit failed (non-finite likelihood, gradient or curvature); not eligible." in text
     assert record[1]["parent"] == "TiTe" and record[1]["test"] is None
 
 
@@ -660,12 +660,32 @@ def test_a_well_resolved_fit_agrees_across_saved_starts():
     assert {"termination", "objective", "grad_norm", "n_iter", "at_limit"} <= set(record["starts"][0])
 
 
-def test_a_nonfinite_fit_is_a_failed_start_and_one_start_is_unknown():
+@pytest.mark.parametrize("observation, sensor_only", [(math.nan, False), (math.nan, True), (1e200, True)])
+def test_nonfinite_objectives_are_excluded_from_multistart(observation, sensor_only):
     net, series = _ti_series()
-    series.y[50] = math.nan
+    # A 1x1 Hessian need not raise on NaN, so the fit must check its endpoint.
+    if sensor_only:
+        net = replace(net, pinned={k: v for k, v in _truth(net).items() if k != "sigma_y"})
+    series.y[50] = observation
     result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 2))
     assert result.fits == [None, None] and result.agree is None and result.best is None
-    assert result.record()["starts"][0] == {"start": result.starts[0], "finite": False}
+    record = json.loads(json.dumps(result.record(), allow_nan=False))
+    assert record["spread"] is None and record["best_log_likelihood"] is None
+    assert record["starts"] == [{"start": start, "finite": False} for start in result.starts]
+
+
+def test_only_a_finite_start_can_win_and_one_cannot_establish_agreement():
+    net, series = _ti_series()
+    result = nw.multistart(net, [series], [{"sigma_y": math.nan}, {}])
+    assert result.fits[0] is None
+    assert result.best is not None and result.best is result.fits[1]
+    assert result.agree is None
+    record = json.loads(json.dumps(result.record(), allow_nan=False))
+    assert record["starts"][0] == {"start": {"sigma_y": None}, "finite": False}
+    assert record["best_log_likelihood"] == result.best.log_likelihood
+
+
+def test_one_start_reports_unknown_agreement():
     net, series = _ti_series()
     assert nw.multistart(net, [series], nw.perturbed_starts(net, None, 1)).agree is None
 
@@ -703,7 +723,6 @@ def test_the_record_holds_the_threshold_the_selection_used():
 
 
 def test_capped_starts_are_not_called_local_solutions(monkeypatch):
-    from dataclasses import replace
     net, series = _ti_series()
     with pytest.warns(UserWarning, match="3 of them hit a cap"):
         result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 3, scale=0.5, seed=1),
@@ -717,7 +736,6 @@ def test_capped_starts_are_not_called_local_solutions(monkeypatch):
 
 
 def test_starts_report_how_far_each_parameter_moves(monkeypatch):
-    from dataclasses import replace
     net, series = _ti_series()
     stub = _fit_stub(0.0, 5, [RESOLVED])
     ends = iter([replace(stub, network=net, values={k: 1.0 for k in net.free_names()}),

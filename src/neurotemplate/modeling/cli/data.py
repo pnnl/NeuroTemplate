@@ -197,7 +197,7 @@ def ladder_main() -> None:
             # Only the first rung's failure reaches here; a later one is skipped.
             raise SystemExit(
                 f"{', '.join(z.zone for z in group)}: even the one-node network (Ti) "
-                "could not be fitted; its likelihood went non-finite. Check the zone's "
+                "could not be fitted. Check the zone's "
                 "columns for gaps, a constant stretch, or values far off the others' "
                 "scale, and its `scale` entries.") from None
 
@@ -329,7 +329,7 @@ def _p_text(p: float) -> str:
 
 def _failed_notes(selection) -> list[str]:
     """The extensions left out because their fit failed."""
-    return [f"Could not fit {', '.join(step.failed)} (the likelihood or its curvature went "
+    return [f"Could not fit {', '.join(step.failed)} (likelihood, gradient or curvature went "
             "non-finite); "
             f"left out of the selection from {step.parent}."
             for step in selection.steps if step.failed]
@@ -379,7 +379,7 @@ def decision_lines(record: list[dict]) -> list[str]:
         for child in step["children"]:
             name = child["child"]
             if child["fit"] == "failed":
-                lines.append(f"  {name}: fit failed (non-finite likelihood or curvature); "
+                lines.append(f"  {name}: fit failed (non-finite likelihood, gradient or curvature); "
                              "not eligible.")
                 continue
             lines.append(f"  {name}: log L {child['log_likelihood']:.1f}, "
