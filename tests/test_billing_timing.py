@@ -45,8 +45,8 @@ def _setup(tmp_path, hooks=METERS, losses=None, gains=None, **overrides):
     return full_setup(losses={**BAND_LOSSES, **losses},
                       gains={**{k: 0.0 for k in BAND_GAINS}, **(gains or {"cost": 1.0})},
                       user_hooks_path=str(path),
-                      reference_scale={TARIFF: 1.0} if TARIFF in str(losses) else {},
-                      **overrides)
+                      **{"reference_scale": {TARIFF: 1.0} if TARIFF in str(losses) else {},
+                         **overrides})
 
 
 def _data(s, tariff=None, fan=None, dx=None, u=None, d_price=None, outdoor=None):
@@ -315,9 +315,8 @@ def test_a_legacy_run_scores_the_within_window_difference(tmp_path):
 
 def test_a_legacy_one_step_difference_is_refused_not_nan(tmp_path):
     s = _setup(tmp_path, losses=MOVES, gains={"du": 1.0}, horizon="5m", objective_version=1)
-    data, _ = _data(s)
-    with pytest.raises(ValueError, match="one step"):
-        _training(s, data, "du")
+    with pytest.raises(ValueError, match="has no difference"):
+        build_control_loss(s["cfg"], s["sysid_cfg"], s["nm"])
 
 
 def test_version_2_keeps_a_command_of_history_even_when_nothing_else_needs_it():
@@ -341,8 +340,133 @@ def test_the_runtime_refuses_a_planner_without_the_last_command():
 
 def _check_runtime(m):
     """`_Planner.__init__`'s checks, on a spec that never reaches its model files."""
-    spec = {"mpc": {"lr": 0.1, "rtol": 0.0, "patience": 1, "max_iters": 1, "umin": [0.0],
+    spec = {"u_columns": [SETPT],
+            "mpc": {"lr": 0.1, "rtol": 0.0, "patience": 1, "max_iters": 1, "umin": [0.0],
                     "umax": [1.0], "control_bounds": [], "power": False,
-                    "terms": [{"map": "first_difference"}], **m}}
+                    "terms": [{"name": "du", "column": m.pop("column", SETPT),
+                               "map": "first_difference"}], **m}}
     from pathlib import Path
     _Planner(Path("/nonexistent/policy"), spec)
+
+
+def test_the_runtime_refuses_a_one_step_difference_of_anything_but_a_command():
+    with pytest.raises(ValueError, match="one-step"):
+        _check_runtime({"objective_version": 2, "hmax": 4, "horizon": 1, "column": "power"})
+
+
+# ── Review round: tariff basis, history, one-step reports, term values, plots ──
+
+MWH = "Tariff [$/MWh]"
+
+
+def test_a_signed_bill_against_a_tariff_not_per_kwh_is_refused(tmp_path):
+    from control_fixtures import make_reference_df
+    with pytest.raises(ValueError, match="not per kWh"):
+        _setup(tmp_path, losses={"cost": {**SIGNED["cost"], "weight": MWH}},
+               power_unit="W", reference_scale={MWH: 1.0})
+    s = _setup(tmp_path, losses=SIGNED, power_unit="W")          # the $/kWh control
+    assert make_reference_df is not None and s["cfg"].power_unit == "W"
+
+
+def test_a_rollout_missing_its_applied_command_is_refused(tmp_path):
+    s = _setup(tmp_path, losses=MOVES, gains={"du": 1.0}, horizon="10m")
+    data, _ = _data(s, u=lambda r: 1.0)
+    data["U"] = data["U"][:, 1:]
+    with pytest.raises(ValueError, match="commands"):
+        _training(s, data, "du")
+
+
+def test_the_runtime_refuses_a_short_command_history(tmp_path):
+    s = _setup(tmp_path, losses=MOVES, gains={"du": 1.0}, horizon="10m")
+    data, hmax = _data(s)
+    planner = object.__new__(_Planner)
+    planner.torch, planner.hmax = torch, hmax
+    feed = {"y": data["yn"][:, :hmax].numpy(), "d": data["D"].numpy(),
+            "u_history": data["U"][:, 1:hmax - 1].numpy()}
+    with pytest.raises(ValueError, match="u_history"):
+        planner.plan(feed, None)
+
+
+def test_a_power_difference_stays_within_the_window(tmp_path):
+    """Only a command is differenced from the last one applied: power over two steps
+    gives one difference in training and the planner; over one step it is refused."""
+    losses = {"dp": {"column": "power", "map": "first_difference", "norm": 1}}
+    s = _setup(tmp_path, losses=losses, gains={"dp": 1.0}, horizon="10m")
+    data, hmax = _data(s, fan=lambda r: 100.0 * r)
+    assert _training(s, data, "dp") == pytest.approx(100.0)
+    assert _runtime(s, data, hmax) == pytest.approx(100.0)
+    s = _setup(tmp_path, losses=losses, gains={"dp": 1.0}, horizon="5m")
+    with pytest.raises(ValueError, match="has no difference"):
+        build_control_loss(s["cfg"], s["sysid_cfg"], s["nm"])
+
+
+def _reference_trace(tmp_path, version):
+    """Astra's trace: previous U 0.25, then U [1, 0.5]; meters [1000, -2000] W; start
+    prices [0.10, 0.40] $/kWh and an end sentinel 0.20."""
+    s = _setup(tmp_path, losses={**SIGNED, **MOVES}, gains={"cost": 1.0, "du": 1.0},
+               power_unit="W", horizon="10m", objective_version=version)
+    _, _, hmax = horizons(s["cfg"], s["sysid_cfg"])
+    tariff = {hmax - 1: 0.10, hmax: 0.40, hmax + 1: 0.20}
+    meters = {hmax: 1000.0, hmax + 1: -2000.0}
+    commands = {hmax - 2: 0.25, hmax - 1: 1.0, hmax: 0.5}
+    data, _ = _data(s, tariff=lambda r: tariff.get(r, 0.0), fan=lambda r: meters.get(r, 0.0),
+                    u=lambda r: commands.get(r, 0.0))
+    return s, data, hmax
+
+
+def test_the_reference_trace_under_version_2(tmp_path):
+    s, data, hmax = _reference_trace(tmp_path, 2)
+    assert _training(s, data) == pytest.approx(-0.35, rel=1e-5)
+    assert _training(s, data, "du") == pytest.approx(0.625, rel=1e-5)
+    assert _runtime(s, data, hmax) == pytest.approx(0.275, rel=1e-5)
+    results = score_rollout(s["cfg"], s["sysid_cfg"], data, s["nm"], s["norm_stats"], 0.0)
+    assert results.energy.bill[TARIFF] == pytest.approx(-0.70 / 12, rel=1e-5)
+    assert results.terms["cost"] * 2 / 12 == pytest.approx(results.energy.bill[TARIFF])
+    assert results.terms["du"] == pytest.approx(0.625, rel=1e-5)
+    assert results.mean_abs_du == pytest.approx(0.625, rel=1e-5)   # first move counted
+
+
+def test_the_reference_trace_under_version_1(tmp_path):
+    s, data, hmax = _reference_trace(tmp_path, 1)
+    assert _training(s, data) == pytest.approx(0.0, abs=1e-6)
+    assert _training(s, data, "du") == pytest.approx(0.5, rel=1e-5)
+    assert _runtime(s, data, hmax) == pytest.approx(0.5, rel=1e-5)
+    results = score_rollout(s["cfg"], s["sysid_cfg"], data, s["nm"], s["norm_stats"], 0.0)
+    assert results.mean_abs_du == pytest.approx(0.5, rel=1e-5)    # within the window
+
+
+def _plot(s, data, tmp_path):
+    import pandas as pd
+    from neurotemplate.control.pipeline import plot_closed_loop
+    out = {**data, "source_idx": torch.zeros(B, dtype=torch.long)}
+    plot_closed_loop(s["cfg"], s["sysid_cfg"], out, s["nm"], s["norm_stats"],
+                     tmp_path / "plots", origins=[pd.Timestamp("2024-08-02 06:35")])
+    csv, = (tmp_path / "plots").rglob("*.csv")
+    return pd.read_csv(csv)
+
+
+def test_a_one_step_rollout_reports_and_plots(tmp_path):
+    s = _setup(tmp_path, losses=MOVES, gains={"du": 1.0}, horizon="5m", test_horizon="5m")
+    _, _, hmax = horizons(s["cfg"], s["sysid_cfg"])
+    data, _ = _data(s, u=lambda r: 1.0 if r >= hmax - 1 else 0.25, fan=lambda r: 10.0)
+    results = score_rollout(s["cfg"], s["sysid_cfg"], data, s["nm"], s["norm_stats"], 0.0)
+    assert results.mean_abs_du == pytest.approx(0.75)
+    assert results.actuation[0].mean_abs_du == pytest.approx(0.75)
+    assert len(_plot(s, data, tmp_path)) == 1
+
+
+def test_one_command_with_nothing_before_it_reports_no_effort(tmp_path):
+    s = full_setup(losses={k: v for k, v in BAND_LOSSES.items() if k != "du"},
+                   gains={"comfort_lower": 1.0, "comfort_upper": 1.0}, horizon="5m",
+                   objective_version=1)
+    data, _ = _data(s)
+    results = score_rollout(s["cfg"], s["sysid_cfg"], data, s["nm"], s["norm_stats"], 0.0)
+    assert results.mean_abs_du is None and results.actuation[0].mean_abs_du is None
+
+
+def test_a_hook_only_power_is_plotted_with_its_unit(tmp_path):
+    hooks = "def power_metric(yn, U, D, nm_mapping):\n    return yn[:, :, 0] * 0 - 1000.0\n"
+    s = _setup(tmp_path, hooks=hooks, power_unit="W")
+    data, _ = _data(s, tariff=lambda r: 0.2)
+    frame = _plot(s, data, tmp_path)
+    assert (frame["power (power_metric) [W]"] == -1000.0).all()

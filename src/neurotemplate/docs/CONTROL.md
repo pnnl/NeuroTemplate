@@ -68,10 +68,15 @@ and the meter at row `t + 1` measured that energy. A price recorded at the end o
 interval is shifted back one row in your prep script, once. A forecast's `future` is
 unchanged: the policy sees the same rows it saw before.
 
-A `first_difference` charges the first planned command against the last one applied, so
-P commands give P differences and the mean divides by P. MPC applies only that first
-move, and it is now the move it pays for. A run whose objective has a difference keeps
-one applied command in its window (`hmax` is at least 2).
+A `first_difference` of a command charges the first planned command against the last one
+applied, so P commands give P differences and the mean divides by P. MPC applies only that
+first move, and it is now the move it pays for. A run whose objective has a difference keeps
+one applied command in its window (`hmax` is at least 2), and a rollout or an exported
+planner's `u_history` without it is refused. Any other `first_difference` (an output, a
+disturbance, `power`) is taken within the window, P − 1 differences, so it needs a horizon of
+at least two steps; a shorter one is refused before training or planning starts. The report's
+effort (`mean |ΔU|`) counts the first move the same way, and reads n/a for a single command
+with no earlier one.
 
 `objective_version: 2` (the default) is this rule. `1` is the rule before versioning: each
 `D` and reference column was read at the end of the step, so a step was priced at the
@@ -89,7 +94,9 @@ a constant price, score the same in both versions.
 
 `power` is in the units of your meters or `power_metric`; declare them with `power_unit`
 (`W`, `kW` or `MW`). Meters whose names state different units, or a unit other than the
-declared one, are refused: the library converts nothing silently.
+declared one, are refused: the library converts nothing silently. A tariff is priced per kWh:
+a signed row against a column whose name states another basis (`Tariff [$/MWh]`) is refused,
+and a column with no unit in its name is taken as per kWh.
 
 A plain cost row `{column: power, norm: 1, weight: Tariff}` prices the **magnitude** of power,
 so exporting costs as much as importing. For a site that exports (solar, a battery), bill net
@@ -109,8 +116,10 @@ keep. A negative tariff is allowed in a norm-1 row, never under a higher root.
 Training divides the loss by the magnitude of its first batch, or by 1 if that is zero, so a
 bill that starts negative, or a zone that starts in its band, still trains in the right direction.
 
-The report keeps the objective (mean rates) apart from the bill: `bill` integrates power in kW
-against each weight over the window, signed, whatever the objective's rows do. It also gives the
+The report keeps the objective apart from the bill. The objective table gives each term's test
+value: its mean window value on the test rollout, before its gain, with signed rows marked. `bill`
+integrates power in kW against each weight over the same windows, signed, whatever the
+objective's rows do; only a signed row's test value times the window's hours equals it. It also gives the
 lowest power and the share of steps below zero: for an import-only meter, a negative value
 is a surrogate error. Plots draw each meter raw, below zero too, beside the aggregate the
 objective prices, labelled by how it is made (sum of `power_channels`, or `power_metric`).
