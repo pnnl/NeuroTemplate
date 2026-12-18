@@ -425,7 +425,7 @@ class _Planner:
         for t in self.terms:
             if t["map"] != "first_difference":
                 continue
-            if self._from_applied(t, u_columns):
+            if self._from_applied(t, t["column"] in u_columns):
                 if self.hmax < 2:
                     raise ValueError("a version-2 first_difference of a command needs the "
                                      "last applied command: hmax must be at least 2.")
@@ -499,11 +499,11 @@ class _Planner:
             u = self._commands(best_share, r)
         return u[:, 0].numpy(), best_share
 
-    def _from_applied(self, term: dict, u_columns: set) -> bool:
+    def _from_applied(self, term: dict, is_command: bool) -> bool:
         """Version 2 differences a command from the last one applied
         (`control.losses.differences_from_applied`)."""
         return (term["map"] == "first_difference" and self.version >= 2
-                and term.get("column") in u_columns)
+                and is_command and term["target"] is None)
 
     def _commands(self, share, r):
         """The plan's commands, [batch, horizon, nu], inside every bound."""
@@ -552,26 +552,25 @@ class _Planner:
         outputs = self._rollout(u, y, applied, d)
         held_start = hmax - 1 if self.version >= 2 else hmax
 
-        def named(name, held, lead=0):
+        def named(name, held, lead=False):
             if name == "power":
                 return self.power(y=outputs, u=u, d=d[:, held_start:held_start + horizon])
             role, i = self.where[name]
-            if role == "y":     # lead: the last measured output
-                x = outputs[..., i]
-                return torch.cat([y[:, hmax - 1:hmax, i], x], 1) if lead else x
+            if role == "y":
+                return outputs[..., i]
             if role == "u":     # lead: the last command applied
                 return torch.cat([applied[:, -1:, i], u[..., i]], 1) if lead else u[..., i]
-            start = (held_start if held else hmax) - lead
-            return (d if role == "d" else r)[:, start:start + lead + horizon, i]
+            start = held_start if held else hmax
+            return (d if role == "d" else r)[:, start:start + horizon, i]
 
         total = 0.0
         for term in self.terms:
             band = term["target"] is not None and self.where.get(term["target"], ("",))[0] == "y"
-            lead = int(self._from_applied(term, {c for c, (role, _) in self.where.items()
-                                                 if role == "u"}))
+            is_command = self.where.get(term["column"], ("",))[0] == "u"
+            lead = self._from_applied(term, is_command)
             h = named(term["column"], not band, lead)
             if term["target"] is not None:
-                h = h - named(term["target"], not band, lead)
+                h = h - named(term["target"], not band)
             if term["map"] == "relu":
                 h = torch.relu(h)
             elif term["map"] == "nrelu":

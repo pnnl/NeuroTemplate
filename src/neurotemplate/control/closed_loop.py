@@ -206,11 +206,11 @@ def _term_values(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
         lead = int(differences_from_applied(term, objective))
         h = series(term.column, data, held, lead)
         if term.target is not None:
-            h = h - series(term.target, data, held, lead)
+            h = h - series(term.target, data, held)
         h = apply_map(h, term.map)
         if h.shape[1] == 0:
             raise ValueError(f"losses[{term.name!r}] is a `first_difference` over one step, "
-                             "which has no difference: only a command in objective_version "
+                             "which has no difference: only a plain command in objective_version "
                              "2 is differenced against the last one applied.")
         weight = None
         if term.weight is not None:

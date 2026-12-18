@@ -27,20 +27,21 @@ Everything here is a pure function over already-denormalized tensors. The
 pipeline does the denormalization and the hook calls; this module only does
 arithmetic, so the numbers are cheap to test against hand-computed cases.
 
-Energy carries no unit conversion. `nt_control.power_metric`
-returns whatever the use case meters, so power is reported in those native
-units and energy in `power·h`. An app metering Watts converts to kWh itself.
+Energy and weighted energy retain the meter's native units. Only the bill
+converts power to kW, for weights priced per kWh.
 """
 
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 import torch
 
 from neurotemplate._typing import beartype
+from neurotemplate.control.losses import per_kwh
 
 
 @dataclass
@@ -258,6 +259,15 @@ def energy_metrics(power: torch.Tensor, step_hours: float,
     weighted = {name: float((power * weight.detach().cpu()).sum(dim=1).mean()) * step_hours
                 for name, weight in weights.items()}
 
+    bill = {}
+    if kw_per_unit is not None:
+        for name, value in weighted.items():
+            if per_kwh(name):
+                bill[name] = value * kw_per_unit
+            else:
+                warnings.warn(f"Skipping bill for {name!r}. Expected a weight per kWh. "
+                              "Native weighted energy is still reported.", stacklevel=2)
+
     return EnergyMetrics(
         mean_power=float(power.mean()),
         total_energy=float(power.sum(dim=1).mean()) * step_hours,
@@ -266,8 +276,7 @@ def energy_metrics(power: torch.Tensor, step_hours: float,
         weighted_energy=weighted,
         min_power=float(power.min()),
         frac_negative=float((power < 0).float().mean()),
-        bill={} if kw_per_unit is None else {
-            name: value * kw_per_unit for name, value in weighted.items()},
+        bill=bill,
     )
 
 

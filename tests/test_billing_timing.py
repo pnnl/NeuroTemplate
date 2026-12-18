@@ -21,7 +21,7 @@ from neurotemplate.control.pipeline import score_rollout
 from neurotemplate.control.windows import horizons
 from neurotemplate.export.runtime import _Planner
 from control_fixtures import (
-    BAND_GAINS, BAND_LOSSES, DIST, DX_P, FAN_P, SETPT, TARIFF, ZONE, full_setup,
+    BAND_GAINS, BAND_LOSSES, DIST, DX_P, FAN_P, LOW, SETPT, TARIFF, ZONE, full_setup,
 )
 
 B = 1                                   # one window
@@ -344,7 +344,7 @@ def _check_runtime(m):
             "mpc": {"lr": 0.1, "rtol": 0.0, "patience": 1, "max_iters": 1, "umin": [0.0],
                     "umax": [1.0], "control_bounds": [], "power": False,
                     "terms": [{"name": "du", "column": m.pop("column", SETPT),
-                               "map": "first_difference"}], **m}}
+                               "map": "first_difference", "target": m.pop("target", None)}], **m}}
     from pathlib import Path
     _Planner(Path("/nonexistent/policy"), spec)
 
@@ -360,12 +360,11 @@ MWH = "Tariff [$/MWh]"
 
 
 def test_a_signed_bill_against_a_tariff_not_per_kwh_is_refused(tmp_path):
-    from control_fixtures import make_reference_df
     with pytest.raises(ValueError, match="not per kWh"):
         _setup(tmp_path, losses={"cost": {**SIGNED["cost"], "weight": MWH}},
                power_unit="W", reference_scale={MWH: 1.0})
     s = _setup(tmp_path, losses=SIGNED, power_unit="W")          # the $/kWh control
-    assert make_reference_df is not None and s["cfg"].power_unit == "W"
+    assert s["cfg"].power_unit == "W"
 
 
 def test_a_rollout_missing_its_applied_command_is_refused(tmp_path):
@@ -470,3 +469,56 @@ def test_a_hook_only_power_is_plotted_with_its_unit(tmp_path):
     data, _ = _data(s, tariff=lambda r: 0.2)
     frame = _plot(s, data, tmp_path)
     assert (frame["power (power_metric) [W]"] == -1000.0).all()
+
+
+def test_only_compatible_weights_produce_bills(tmp_path):
+    losses = {name: {"column": "power", "norm": 1, "weight": weight}
+              for name, weight in (("cost", TARIFF), ("other", MWH))}
+    s = _setup(tmp_path, losses=losses, gains={"cost": 1.0, "other": 1.0},
+               power_unit="W", horizon="10m", reference_scale={TARIFF: 1.0, MWH: 1.0})
+    data, _ = _data(s, fan=lambda r: 1000.0, tariff=lambda r: 0.20)
+    columns = resolve_objective(s["cfg"], s["nm"]).r_columns
+    data["R"][..., columns.index(MWH)] = 200.0
+    with pytest.warns(UserWarning, match="MWh"):
+        energy = _report(s, data)
+    assert energy.bill == pytest.approx({TARIFF: 0.20 / 6})
+    assert energy.weighted_energy[MWH] == pytest.approx(200_000 / 6)
+    assert _training(s, data, "other") == pytest.approx(200_000)
+
+
+@pytest.mark.parametrize("target", ["power", ZONE])
+def test_difference_of_a_tracking_error_stays_within_the_window(tmp_path, target):
+    losses = {"du": {**MOVES["du"], "target": target}}
+    s = _setup(tmp_path, losses=losses, gains={"du": 1.0}, horizon="10m")
+    data, h = _data(s, fan=lambda r: 3.0 * r)
+    data["U"][:, h, 0] = 1.0
+    expected = 2.0 if target == "power" else 1.0  # |ΔU − Δtarget|
+    assert _training(s, data, "du") == pytest.approx(expected)
+    assert _runtime(s, data, h) == pytest.approx(expected)
+    s["cfg"].horizon = "5m"
+    with pytest.raises(ValueError, match="has no difference"):
+        build_control_loss(s["cfg"], s["sysid_cfg"], s["nm"])
+    with pytest.raises(ValueError, match="one-step"):
+        _check_runtime({"objective_version": 2, "hmax": 4, "horizon": 1, "target": target})
+
+
+def test_term_metrics_without_a_meter(tmp_path):
+    from neurotemplate.control.pipeline import _flat_control_metrics
+    s = _setup(tmp_path, hooks="", losses=MOVES, gains={"du": 1.0})
+    data, _ = _data(s, u=float)
+    results = score_rollout(s["cfg"], s["sysid_cfg"], data, s["nm"], s["norm_stats"], 0.0)
+    assert results.energy is None
+    assert _flat_control_metrics(results)["control_du_term"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("role", ["weight", "cap"])
+def test_band_edge_used_at_both_ends_of_a_step(tmp_path, role):
+    term = ({"column": "power", "weight": LOW, "norm": 1} if role == "weight" else
+            {"column": LOW, "target": "power", "map": "nrelu", "norm": 1})
+    s = _setup(tmp_path, losses={"cost": term}, horizon="10m")
+    data, h = _data(s)
+    columns = resolve_objective(s["cfg"], s["nm"]).r_columns
+    data["R"][0, h - 1:, columns.index(LOW)] = torch.tensor([21.0, 22.0, 23.0])
+    frame = _plot(s, data, tmp_path)
+    assert frame[f"{ZONE} lower"].tolist() == [22.0, 23.0]
+    assert frame[f"{LOW} (start-held)"].tolist() == [21.0, 22.0]

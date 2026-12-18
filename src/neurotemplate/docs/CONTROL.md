@@ -72,11 +72,12 @@ A `first_difference` of a command charges the first planned command against the 
 applied, so P commands give P differences and the mean divides by P. MPC applies only that
 first move, and it is now the move it pays for. A run whose objective has a difference keeps
 one applied command in its window (`hmax` is at least 2), and a rollout or an exported
-planner's `u_history` without it is refused. Any other `first_difference` (an output, a
-disturbance, `power`) is taken within the window, P − 1 differences, so it needs a horizon of
-at least two steps; a shorter one is refused before training or planning starts. The report's
-effort (`mean |ΔU|`) counts the first move the same way, and reads n/a for a single command
-with no earlier one.
+planner's `u_history` without it is refused. The report's effort (`mean |ΔU|`) counts
+the first move the same way and reads n/a for a single command with no earlier one.
+
+A difference of a tracking error (`column − target`), output, disturbance or `power`
+uses only the P − 1 changes inside the window. These terms require at least two steps.
+Training and planning reject shorter horizons.
 
 `objective_version: 2` (the default) is this rule. `1` is the rule before versioning: each
 `D` and reference column was read at the end of the step, so a step was priced at the
@@ -118,11 +119,16 @@ bill that starts negative, or a zone that starts in its band, still trains in th
 
 The report keeps the objective apart from the bill. The objective table gives each term's test
 value: its mean window value on the test rollout, before its gain, with signed rows marked. `bill`
-integrates power in kW against each weight over the same windows, signed, whatever the
-objective's rows do; only a signed row's test value times the window's hours equals it. It also gives the
-lowest power and the share of steps below zero: for an import-only meter, a negative value
-is a surrogate error. Plots draw each meter raw, below zero too, beside the aggregate the
-objective prices, labelled by how it is made (sum of `power_channels`, or `power_metric`).
+integrates signed power in kW against each per-kWh weight over the same windows.
+A signed row's test value times the window's hours equals its bill. If a magnitude row
+names a different weight basis, the report retains native weighted energy and warns
+that it skipped the bill.
+
+The report also gives the lowest power and the share of steps below zero. For an
+import-only meter, a negative value is a surrogate error. Plots show each raw meter
+alongside the labelled aggregate (sum of `power_channels` or `power_metric`).
+When a reference doubles as a band edge and a weight or power cap, version 2 plots
+and CSVs show both the endpoint band and the start-held reference.
 
 ## What the policy reads: `policy_window`
 

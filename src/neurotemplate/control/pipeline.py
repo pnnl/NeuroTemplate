@@ -306,6 +306,8 @@ def _flat_control_metrics(results: ControlResults) -> dict:
         safe = f"{metric_key(r.name)}_{r.direction}"
         flat[f"{prefix}_{safe}_actuated"] = r.frac_actuated
         flat[f"{prefix}_{safe}_resolved"] = r.frac_resolved
+    for name, value in results.terms.items():
+        flat[f"{prefix}_{metric_key(name)}_term"] = value
     if results.energy is not None:
         flat[f"{prefix}_mean_power"] = results.energy.mean_power
         flat[f"{prefix}_total_energy"] = results.energy.total_energy
@@ -315,8 +317,6 @@ def _flat_control_metrics(results: ControlResults) -> dict:
         flat[f"{prefix}_frac_negative_power"] = results.energy.frac_negative
         for name, value in results.energy.weighted_energy.items():
             flat[f"{prefix}_{metric_key(name)}_weighted_energy"] = value
-        for name, value in results.terms.items():
-            flat[f"{prefix}_{metric_key(name)}_term"] = value
         for name, value in results.energy.bill.items():
             flat[f"{prefix}_{metric_key(name)}_bill"] = value
     return flat
@@ -397,14 +397,16 @@ def plot_closed_loop(
         label = f"power ({how})" + ("" if unit is None else f" [{unit}]")
         power[label] = power_signal(*power_inputs(out, hmax, objective.version)).detach().cpu()
 
-    # Reference columns that are not a band edge — a tariff, a cap — on their
-    # own axis. A price trace next to the power trace is how load shifting
-    # reads at a glance, and how a precool that never happened becomes obvious.
+    # A band edge can also price or cap the interval starting at the same row.
     edges = {name for b in objective.bands for name in (b.lower, b.upper)}
-    traces = {
-        name: scored_series(objective, name, out, hmax, nm_mapping, held=True).cpu()
-        for name in objective.r_columns if name not in edges
-    }
+    interval = {t.weight for t in objective.terms}
+    interval.update(t.column for t in objective.terms if t.target == POWER)
+    traces = {}
+    for name in objective.r_columns:
+        if name in edges and not (held and name in interval):
+            continue
+        label = f"{name} (start-held)" if name in edges else name
+        traces[label] = scored_series(objective, name, out, hmax, nm_mapping, held=True).cpu()
 
     # Per-step wall-clock timestamps. `t` is `sec_elapsed`, which `get_data`
     # rebases to zero at its file's first row, so it is elapsed seconds and

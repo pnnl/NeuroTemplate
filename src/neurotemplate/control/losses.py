@@ -307,7 +307,7 @@ def differences_from_applied(term: LossTerm, objective: Objective) -> bool:
     """Version 2 charges a command's first move against the last one applied. Any
     other `first_difference` (an output, a disturbance, `power`) stays within the window."""
     return (term.map == "first_difference" and objective.version >= 2
-            and objective.roles[term.column] == "U")
+            and term.target is None and objective.roles[term.column] == "U")
 
 
 def check_difference_horizon(objective: Objective, steps: int, label: str) -> None:
@@ -317,7 +317,7 @@ def check_difference_horizon(objective: Objective, steps: int, label: str) -> No
                 and not differences_from_applied(term, objective):
             raise ValueError(
                 f"losses[{term.name!r}] is a `first_difference` over a {steps}-step {label}, "
-                "which has no difference: only a command in objective_version 2 is "
+                "which has no difference: only a plain command in objective_version 2 is "
                 "differenced against the last one applied. Lengthen the horizon.")
 
 
