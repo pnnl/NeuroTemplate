@@ -96,7 +96,8 @@ class Network:
 
     def __post_init__(self):
         known = set(self.nodes) | {AMBIENT}
-        problems = [f"node {n!r} is listed twice" for n in _repeated(self.nodes)]
+        problems = [] if self.nodes else ["it has no nodes"]
+        problems += [f"node {n!r} is listed twice" for n in _repeated(self.nodes)]
         if AMBIENT in self.nodes:
             problems.append(f"node {AMBIENT!r} is reserved for the outdoor temperature")
         problems += [f"edge '{a}-{b}' names an unknown node" for a, b in self.edges
@@ -107,7 +108,8 @@ class Network:
                      if n not in self.nodes]
         problems += [f"parameter {k!r} is named twice (rename the node or column behind it)"
                      for k in _repeated(self.parameter_names())]
-        unreached = [n for n in self.nodes if n not in _reachable(AMBIENT, self.edges)]
+        grounded = _reachable(AMBIENT, self.edges)
+        unreached = [n for n in self.nodes if n not in grounded]
         if unreached:
             problems.append(f"node(s) {unreached} have no path to {AMBIENT}, so their "
                             "steady state is undefined")
@@ -117,8 +119,8 @@ class Network:
                      for k, v in self.pinned.items() if not 0 < v < math.inf]
         if problems:
             raise ValueError(f"network {(self.name or self.nodes)!r}: " + "; ".join(problems))
-        inner_edges = [e for e in self.edges if AMBIENT not in e]
-        unseen = [n for n in self.nodes if n not in _reachable(self.zone, inner_edges)]
+        seen = _reachable(self.zone, [e for e in self.edges if AMBIENT not in e])
+        unseen = [n for n in self.nodes if n not in seen]
         if unseen:
             warnings.warn(f"network {(self.name or self.nodes)!r}: node(s) {unseen} reach the "
                           f"zone {self.zone!r} only through {AMBIENT}, which is fixed, so "

@@ -308,8 +308,8 @@ def _print_ladder_card(zone: ThermalZone, selection, record: list[dict],
               f"`\"params\": {{\"rc_network\": \"{path}\"}}`; edit it as you like.")
     print("  p vs parent: under 0.05, the rung earned its extra node over the one it "
           "extends (a likelihood-ratio test; approximate, since each child nests its parent "
-          "at a boundary and only the best eligible one is tested). white: under 0.05, the one-step errors "
-          f"still follow a pattern over {ladder.WHITENESS_HOURS:g} h that the network "
+          "at a boundary and only the best eligible one is tested). white: under 0.05, the "
+          f"one-step errors still follow a pattern over {ladder.WHITENESS_HOURS:g} h that the network "
           "misses (Ljung–Box). RMSE: forecast error on dev, an hour and a day ahead.")
 
 

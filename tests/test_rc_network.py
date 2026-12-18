@@ -680,3 +680,8 @@ def test_local_stops_at_different_likelihoods_disagree_with_a_warning(monkeypatc
         result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 3))
     assert result.agree is False and result.best.log_likelihood == 8345.4
     assert all(f.converged for f in result.fits)
+
+
+def test_a_network_without_nodes_is_refused():
+    with pytest.raises(ValueError, match="network 'room': it has no nodes"):
+        nw.parse_declaration(_decl({}, {}, noise={"sensor": 0.1}, inputs={}), "room")
