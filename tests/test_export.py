@@ -322,19 +322,49 @@ def test_trained_policy_exports_as_the_trained_policy(tmp_path, overrides, graph
         _assert_a_crossed_band_is_refused(result.out_dir / "policy")
 
 
-def test_a_bound_read_per_step_does_not_export_to_c(tmp_path):
-    """C issues the graph's output as it is and cannot refuse a crossed step."""
-    from control_fixtures import HIGH, LOW, SETPT, full_setup
-    from neurotemplate.control.policy import build_policy
-    from neurotemplate.export.policy import export_policy
+@needs_c
+def test_c_policy_checks_scheduled_bounds_before_writing_commands(tmp_path):
+    import ctypes
 
-    s = full_setup(control_bounds={SETPT: [LOW, HIGH]})
+    from control_fixtures import HIGH, LOW, SETPT, full_setup
+    from neurotemplate.control.closed_loop import build_closed_loop
+    from neurotemplate.control.policy import build_policy
+    from neurotemplate.export.ccode import library_name
+    from neurotemplate.export.policy import export_policy
+    from neurotemplate.export.runtime import read_windows
+
+    s = full_setup(**_priced(1, control_bounds={SETPT: [LOW, HIGH]}))
     cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
-    with pytest.raises(ValueError, match="cannot export to C"):
-        export_policy(policy_node=build_policy(cfg, sysid_cfg, nm, ns), cl_system=None,
-                      cfg=cfg, sysid_cfg=sysid_cfg, nm_mapping=nm, norm_stats=ns,
-                      test_dfs=[s["frame"]], run_id="0" * 32, out_dir=tmp_path / "pkg",
-                      graph_format="c")
+    node = build_policy(cfg, sysid_cfg, nm, ns)
+    package = tmp_path / "pkg"
+    export_policy(policy_node=node, cl_system=build_closed_loop(s["dyn_node"], node, cfg, sysid_cfg),
+                  cfg=cfg, sysid_cfg=sysid_cfg, nm_mapping=nm, norm_stats=ns,
+                  test_dfs=[s["frame"]], run_id="0" * 32, out_dir=package, graph_format="c")
+    make(package)
+    subprocess.run(["./validate"], cwd=package, check=True, capture_output=True)
+    subprocess.run(["./example"], cwd=package, check=True, capture_output=True)
+    _assert_a_crossed_band_is_refused(package / "policy")
+
+    # Call the public C entry point directly, bypassing Python's bounds check.
+    policy = Policy(package / "policy")
+    windows = read_windows(package / "policy/reference/inputs.csv", policy.inputs)
+    inputs = {k: np.ascontiguousarray(windows[k][0], dtype=np.float32) for k in policy.inputs}
+    r = policy.inputs["r"]
+    row = inputs["r"][r["current_row"]]
+    low, high = r["columns"].index(LOW), r["columns"].index(HIGH)
+    act = ctypes.CDLL(str(package / library_name())).nt_policy_act
+    act.argtypes = [np.ctypeslib.ndpointer(dtype=np.float32, flags="C_CONTIGUOUS")] * (len(inputs) + 1)
+    act.restype = ctypes.c_int
+    u = np.empty(1, dtype=np.float32)
+    for floor, ceiling in [(21, 23), (18, 20), (24, 24)]:
+        row[low], row[high] = floor, ceiling
+        assert act(*inputs.values(), u) == 0
+        assert floor <= u[0] <= ceiling
+
+    row[low], row[high] = 26, 25
+    u.fill(-123)
+    assert act(*inputs.values(), u) == 1
+    assert u[0] == -123
 
 
 def _assert_a_crossed_band_is_refused(policy_dir):

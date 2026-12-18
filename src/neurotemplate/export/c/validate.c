@@ -206,17 +206,23 @@ static void check_policy(void)
         for (int t = 0; t < NT_POLICY_R_STEPS; t++)
             for (int i = 0; i < NT_POLICY_R_N; i++) r[t][i] = (float)cell(&input, w, c++);
 #endif
-        nt_policy_act(y,
+        int status = nt_policy_act(y,
 #if NT_POLICY_HAS_U_HISTORY
-                      u_history,
+                                   u_history,
 #endif
 #if NT_POLICY_HAS_D
-                      d,
+                                   d,
 #endif
 #if NT_POLICY_HAS_R
-                      r,
+                                   r,
 #endif
-                      u);
+                                   u);
+        if (status) {
+            fprintf(stderr, "policy: window %d, invalid command %s\n",
+                    w, NT_POLICY_U_COLUMNS[status - 1]);
+            ok = 0;
+            continue;
+        }
         for (int i = 0; i < NT_POLICY_NU; i++) {
             double e = fabs((double)u[i] - cell(&expected, w, i));
             if (e > error[i]) error[i] = e;

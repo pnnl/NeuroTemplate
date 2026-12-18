@@ -190,8 +190,9 @@ A low above its high leaves no command, and nothing picks a side. A record whose
 is commanded is refused before training, naming the split, file, time and both limits. A crossing that
 depends on what is commanded (cooling 2 °C above a heating setpoint that may reach the ceiling) stops
 the rollout or plan with `ValueError`, naming the step, the windows and both limits; the exported
-`Policy` raises `ValueError` the same way, before returning any command. Equal sides force
-the command. The reportcard counts "at a bound" against the limits in force at each step, forced steps
+`Policy` raises `ValueError` the same way, before returning any command. In C, check
+that `nt_policy_act` returned zero before using the commands (see [EXPORT.md](EXPORT.md)).
+Equal sides force the command. The reportcard counts "at a bound" against the limits in force at each step, forced steps
 apart, and commands outside the training record's range separately.
 
 Nothing is rounded to an actuator's resolution; that is the building

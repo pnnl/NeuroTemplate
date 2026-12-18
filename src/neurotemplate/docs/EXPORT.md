@@ -123,11 +123,14 @@ which carried the exporting machine's file paths.
   can send a window's Adam steps down another branch: the export requires
   95% of windows to plan the trained command, and `validate` the same of
   the fixture. An export that is wrong disagrees on most of them.
-- **A policy with a bound read per step** (`control_bounds`) exports with
-  `--format onnx` or `torch`: `runtime.py` raises `ValueError` at a
-  step whose limits cross, before returning anything, and the graph alone
-  returns NaN there. C has no way to refuse, so such a policy does not
-  export to C.
+- **Scheduled and command-dependent bounds** (`control_bounds`) work in
+  ONNX, Torch and C graph policies. Supply the current schedule in the
+  reference window on every call. If limits cross, the graph marks the
+  command with NaN and Python's `Policy` raises `ValueError`.
+  In C, `nt_policy_act` returns 0 on success. For any nonfinite command
+  it leaves the entire output array unchanged and returns the first
+  invalid command's index plus one. Check the status before using the
+  array. Re-export and recompile callers that used the old void signature.
 
 The shipped `reference/` fixtures come from the trained torch model, not
 from the exported graphs. So `validate`, on the recipient's machine, checks
