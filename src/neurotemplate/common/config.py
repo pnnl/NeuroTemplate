@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import re
 import uuid
 from dataclasses import MISSING, fields, is_dataclass
@@ -148,6 +149,14 @@ def time_microseconds(value: Time, name: str) -> Fraction:
                for amount, unit in re.findall(_TIME_PART, value))
 
 
+DEFAULT_TIMESTEP_TOLERANCE_SECONDS = 10.0
+
+
+def check_timestep_tolerance(seconds: float) -> None:
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ConfigError("timestep_tolerance_seconds must be finite and non-negative.")
+
+
 def timestep_microseconds(steps_per_hour: float) -> Fraction:
     """The data's timestep in microseconds, exactly as `time_steps` reads it."""
     return Fraction(3_600_000_000) / Fraction(steps_per_hour).limit_denominator(10**9)
@@ -189,6 +198,7 @@ class TimedWindows:
     set `steps_per_hour`."""
 
     steps_per_hour: Optional[float]
+    timestep_tolerance_seconds: float
     horizon: Optional[Time]
     test_horizon: Optional[Time]
     dev_stride: Optional[Time]
@@ -241,6 +251,7 @@ class TimedWindows:
 
     def _check_common_times(self) -> None:
         """Every set window spelled as a time: before any data has loaded."""
+        check_timestep_tolerance(self.timestep_tolerance_seconds)
         for name in ("horizon", "test_horizon", "dev_stride", "test_stride"):
             if getattr(self, name) is not None:
                 time_microseconds(getattr(self, name), name)

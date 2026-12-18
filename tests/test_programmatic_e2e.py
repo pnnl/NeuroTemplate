@@ -193,9 +193,22 @@ def test_every_path_refuses_data_on_another_timestep(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     model_run, policy_run, plant_path = _surrogate_then_policy(
         tmp_path, "mlp", FIXTURES / "nt_model.py")
+    jitter = tmp_path / "jitter.csv"
+    frame = pd.read_csv(plant_path, parse_dates=["timestamp"])
+    frame.loc[8, "timestamp"] += pd.Timedelta(seconds=10)
+    frame.to_csv(jitter, index=False)
+    evaluate_run(model_run.run_id, [str(jitter)])
+    with pytest.raises(ValueError, match="310 s apart"):
+        evaluate_run(model_run.run_id, [str(jitter)], timestep_tolerance_seconds=1)
+    monkeypatch.setattr(sys, "argv", ["nt", "--run_id", model_run.run_id,
+                                      "--data", str(jitter), "--out", str(tmp_path / "strict"),
+                                      "--timestep_tolerance_seconds", "0"])
+    with pytest.raises(ValueError, match="310 s apart"):
+        export_cli.model_main()
+
     coarse = tmp_path / "coarse.csv"
     pd.read_csv(plant_path, index_col="timestamp").iloc[::3].to_csv(coarse)
-    wrong = "rows are 900 s apart, but the model was trained on 300 s"
+    wrong = "rows are 900 s apart, expected 300 s"
 
     def data_file(name, train, dev, test):
         path = tmp_path / name

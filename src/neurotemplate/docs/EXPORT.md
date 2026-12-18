@@ -109,11 +109,12 @@ which carried the exporting machine's file paths.
 
 ## Checked before anything is written
 
-- **The timestep.** Every file is read on the timestep the model trained at.
-  A file on another grid is refused, naming the run, the file and both
-  spacings; resample it in your prep script. `model.json` states the
-  model's timestep, and a `timestep_seconds` given to `export_model` must
-  agree with it.
+- **The timestep.** Each interval must match the model's step within the
+  saved tolerance (default ±10 seconds). Both export commands accept
+  `--timestep_tolerance_seconds`. For example, use `--timestep_tolerance_seconds 0`
+  for exact spacing. In Python, `export_model(..., timestep_tolerance_seconds=2)`
+  allows two seconds of deviation for each interval and the optional
+  `timestep_seconds` argument. The package always records the trained step.
 - **A model** is rolled out over every row of `--data`, a held-out split,
   once by the trained system and once by the staged package through its
   own runtime. For C, that means the generated code, compiled. The export

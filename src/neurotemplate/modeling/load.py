@@ -195,7 +195,8 @@ def evaluate_trained(cfg, dyn_sys, data_paths: list[str], norm_stats: dict,
     Returns (test_results, raw_dfs). `raw_dfs` is always a list (length >= 1)
     of dataframes — callers needing a row count sum lengths across the list.
     """
-    raw_dfs, freq_s = load_split(data_paths, "--data", cfg.steps_per_hour, run_id)
+    raw_dfs, freq_s = load_split(data_paths, "--data", cfg.steps_per_hour, run_id,
+                                 cfg.timestep_tolerance_seconds)
     check_complete(raw_dfs, [c for role in ("Y", "U", "D") for c in nm_mapping[role]], "--data")
     test_results = evaluate_and_plot(
         cfg=cfg, dyn_sys=dyn_sys,
@@ -215,11 +216,13 @@ def evaluate_run(
     run_dir: Optional[str] = None,
     weights: Optional[str] = None,
     physics_checks: bool = True,
+    timestep_tolerance_seconds: Optional[float] = None,
     plot_dir: Optional[Path] = None,
 ) -> TestResults:
     """Score a trained run on `data_paths` — e.g. yesterday's model on
     today's test split — with the metrics its training run reported.
 
+    `timestep_tolerance_seconds` overrides the saved per-interval tolerance.
     `physics_checks=False` skips the hooks' synthetic scenarios. Plots are
     written to `plot_dir` when one is given, and nothing is written when not.
     `run_dir` and `weights` are `load_trained_dynamics`'s.
@@ -230,6 +233,8 @@ def evaluate_run(
     hooks = load_modeling_hooks(cfg)
     synth_cfg = (hooks.synth_cfg(nm_mapping, norm_stats)
                  if physics_checks and hasattr(hooks, "synth_cfg") else None)
+    if timestep_tolerance_seconds is not None:
+        cfg.timestep_tolerance_seconds = timestep_tolerance_seconds
     cfg.plot = plot_dir is not None
     test_results, _ = evaluate_trained(cfg, dyn_sys, data_paths, norm_stats,
                                        nm_mapping, synth_cfg, plot_dir, run_id)

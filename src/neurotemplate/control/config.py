@@ -8,6 +8,7 @@ from typing import Optional
 from neurotemplate.common.config import (
     DEFAULT_HORIZON_STEPS,
     DEFAULT_PAST_STEPS,
+    DEFAULT_TIMESTEP_TOLERANCE_SECONDS,
     PROGRESS_LEVELS,
     Time,
     TimedWindows,
@@ -45,6 +46,9 @@ class ControlConfig(TimedWindows):
     # names that are not the surrogate's — a comfort band, a tariff — are columns no role
     # claims in that record: they reach the policy and the loss, never the surrogate.
     data_file: str = "data.yaml"
+    # Maximum deviation of each timestamp interval from the nominal step, in seconds.
+    # Use 0 for exact spacing. Timestamps are never resampled.
+    timestep_tolerance_seconds: float = DEFAULT_TIMESTEP_TOLERANCE_SECONDS
     # Training windows per optimizer step.
     batch_size: int = 256
     # The same record against another band or tariff. Each file replaces the columns

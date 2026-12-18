@@ -6,6 +6,7 @@ from typing import Optional, Union
 
 from neurotemplate.common.config import (
     DEFAULT_PAST_STEPS,
+    DEFAULT_TIMESTEP_TOLERANCE_SECONDS,
     PROGRESS_LEVELS,
     Time,
     TimedWindows,
@@ -60,6 +61,9 @@ class ModelingConfig(TimedWindows):
     # The record and its column roles (`common.data_file`). With several files in a
     # split, windows are pooled and no rollout window spans two files.
     data_file: str = "data.yaml"
+    # Maximum deviation of each timestamp interval from the nominal step, in seconds.
+    # Use 0 for exact spacing. Timestamps are never resampled.
+    timestep_tolerance_seconds: float = DEFAULT_TIMESTEP_TOLERANCE_SECONDS
     # Optional JSON mapping used by data_utils.get_grad_masks (None disables grads).
     grad_path: Optional[str] = None
     # Training windows per optimizer step.

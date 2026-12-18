@@ -37,6 +37,9 @@ from neurotemplate.modeling.load import load_trained_dynamics
 def _common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--run_id", required=True, help="MLflow run to export.")
     parser.add_argument("--out", required=True, help="Package directory to write.")
+    parser.add_argument("--timestep_tolerance_seconds", type=float, default=None,
+                        help="Allowed deviation per interval in seconds (default: saved setting, "
+                             "normally 10). Use 0 for exact spacing.")
     parser.add_argument("--description", default=None,
                         help="One line describing it, for README and describe().")
     parser.add_argument("--format", choices=list(GRAPH_SUFFIX), default="onnx",
@@ -83,7 +86,10 @@ def model_main() -> None:
     # Export and verification run on the CPU, whatever this machine has.
     dyn_sys, cfg, nm_mapping, norm_stats = load_trained_dynamics(
         args.run_id, run_dir=args.run_dir, device="cpu")
-    [frame], _ = load_split([args.data], "--data", cfg.steps_per_hour, args.run_id)
+    if args.timestep_tolerance_seconds is not None:
+        cfg.timestep_tolerance_seconds = args.timestep_tolerance_seconds
+    [frame], _ = load_split([args.data], "--data", cfg.steps_per_hour, args.run_id,
+                            cfg.timestep_tolerance_seconds)
 
     result = export_model(
         dyn_sys=dyn_sys, cfg=cfg, nm_mapping=nm_mapping, norm_stats=norm_stats,
@@ -112,6 +118,8 @@ def policy_main() -> None:
     args = get_policy_args(sys.argv[1:])
     policy_node, cl_system, cfg, sysid_cfg, nm_mapping, norm_stats = (
         load_trained_policy(args.run_id, run_dir=args.run_dir, device="cpu"))
+    if args.timestep_tolerance_seconds is not None:
+        cfg.timestep_tolerance_seconds = args.timestep_tolerance_seconds
     _, _, test_dfs = load_control_splits(cfg, nm_mapping)
     if cfg.policy == "mpc":
         # MPC plans through the surrogate, so the package carries it as
@@ -120,6 +128,7 @@ def policy_main() -> None:
             cfg.sysid_run_id, run_dir=cfg.run_dir, device="cpu")
         model = export_model(
             dyn_sys=dyn_sys, cfg=sysid_cfg, nm_mapping=nm_mapping, norm_stats=norm_stats,
+            timestep_tolerance_seconds=cfg.timestep_tolerance_seconds,
             frame=test_dfs[0], run_id=cfg.sysid_run_id, out_dir=Path(args.out), graph_format="torch",
             exporter=args.exporter)
         print(f"exported its surrogate, run {cfg.sysid_run_id}, as torch programs: "
