@@ -56,6 +56,11 @@ def test_a_scale_that_is_not_positive_and_finite_is_refused(stretch):
         compare(rollout(), rollout(), Y, stats)
 
 
+def test_the_guard_refuses_a_nan_in_any_channel():
+    with pytest.raises(RuntimeError, match="REFUSING TO WRITE"):
+        require_agreement(Agreement({"north T": 0.0, "south T": np.nan}, 0.0, 1.0), UNIT)
+
+
 @pytest.mark.parametrize("error, passes", [
     (np.nextafter(AGREEMENT_TOL, 0), True),
     (AGREEMENT_TOL, True),
@@ -125,6 +130,24 @@ def _drop_last_column(rows):
         del row[-1]
 
 
+def _add_nan_column(rows):
+    rows[0].append("extra")
+    for row in rows[1:]:
+        row.append("nan")
+
+
+def _repeat_header(rows):
+    rows[0][2] = rows[0][1]
+
+
+def _ragged(rows):
+    del rows[2][-1]
+
+
+def _truncate(rows):
+    del rows[2:]
+
+
 def _zero_tolerance(path):
     document = json.loads(path.read_text())
     document["tolerance"]["y"]["south T"] = 0.0
@@ -135,9 +158,17 @@ def _zero_tolerance(path):
     ("expected_output.csv", _set_cell(3, 2, "nan"), r"expected is nan at step 2, south T"),
     ("expected_state.csv", _set_cell(2, 1, "inf"), r"expected is inf at step 1, state\[0\]"),
     ("expected_output.csv", _drop_last_column, r"missing column\(s\) \['south T'\]"),
-    ("expected_state.csv", _drop_last_column, r"state: cannot compare"),
+    ("expected_state.csv", _drop_last_column, r"missing column\(s\) \['.*\[\d+\]'\]"),
     ("REFERENCE.json", None, r"south T"),
-], ids=["nan output", "inf state", "missing output column", "narrow state", "zero tolerance"])
+    ("expected_output.csv", _add_nan_column, r"unexpected column\(s\) \['extra'\]"),
+    ("expected_output.csv", _repeat_header, r"repeats a column name"),
+    ("expected_output.csv", _ragged, r"row 1 has a different number of cells"),
+    ("expected_output.csv", _truncate, r"has 1 rows; its REFERENCE.json promises 56"),
+    ("expected_state.csv", _truncate, r"has 1 rows; its REFERENCE.json promises 56"),
+    ("example_input.csv", _truncate, r"has 1 rows; its REFERENCE.json promises 60"),
+], ids=["nan output", "inf state", "missing output column", "narrow state", "zero tolerance",
+        "extra nan channel", "repeated header", "ragged row", "short outputs",
+        "short state", "short inputs"])
 def test_standalone_check_refuses_a_corrupted_fixture(package, tmp_path, file, corrupt, match):
     copy = tmp_path / "pkg"
     shutil.copytree(package, copy)
@@ -163,3 +194,32 @@ def test_a_diverging_model_stays_explicitly_unverified(tmp_path, monkeypatch):
     assert check_reference(tmp_path / "pkg") == []
     with pytest.warns(UserWarning, match="UNVERIFIED"):
         Model(tmp_path / "pkg" / "model")
+
+
+@pytest.fixture(scope="module")
+def policy_package(tmp_path_factory):
+    from control_fixtures import full_setup
+    from neurotemplate.control.closed_loop import build_closed_loop
+    from neurotemplate.control.policy import build_policy
+
+    s = full_setup()
+    cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
+    policy = build_policy(cfg, sysid_cfg, nm, ns)
+    out = tmp_path_factory.mktemp("policy") / "pkg"
+    export_policy_module.export_policy(
+        policy_node=policy, cl_system=build_closed_loop(s["dyn_node"], policy, cfg, sysid_cfg),
+        cfg=cfg, sysid_cfg=sysid_cfg, nm_mapping=nm, norm_stats=ns,
+        test_dfs=[s["frame"]], run_id="0" * 32, out_dir=out, graph_format="torch")
+    return out
+
+
+@pytest.mark.parametrize("files", [["expected_actions.csv"], ["inputs.csv"],
+                                   ["inputs.csv", "expected_actions.csv"]])
+def test_standalone_check_refuses_a_truncated_policy_fixture(policy_package, tmp_path, files):
+    assert all(check.ok for check in check_reference(policy_package))
+    copy = tmp_path / "pkg"
+    shutil.copytree(policy_package, copy)
+    for file in files:
+        _edit_csv(copy / "policy" / "reference" / file, _truncate)
+    with pytest.raises(ValueError, match="has 1 rows; its REFERENCE.json promises"):
+        check_reference(copy)

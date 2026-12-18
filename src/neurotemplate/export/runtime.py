@@ -609,10 +609,17 @@ MODEL_GRAPHS = "model (warm_start graph at step 0, step graph after)"
 
 
 def read_csv(path: str | Path) -> tuple[list[str], dict[str, np.ndarray]]:
-    """A CSV whose first column is an index -> (index, {column: float64 array})."""
+    """A CSV whose first column is an index -> (index, {column: float64 array}).
+    Refuses a repeated column name or a row of another length than the header."""
     with open(path, newline="", encoding="utf-8") as f:
         rows = list(csv.reader(f))
     header, body = rows[0], rows[1:]
+    if len(set(header)) != len(header):
+        raise ValueError(f"{path} repeats a column name: {header}.")
+    ragged = [i for i, row in enumerate(body) if len(row) != len(header)]
+    if ragged:
+        raise ValueError(f"{path}: row {ragged[0]} has a different number of cells than "
+                         f"the header ({len(ragged)} such row(s)).")
     index = [row[0] for row in body]
     columns = {name: np.array([float(row[i]) for row in body])
                for i, name in enumerate(header) if i > 0}
@@ -627,14 +634,23 @@ def window_columns(name: str, entry: Mapping) -> list[str]:
             for t in range(entry["steps"]) for column in entry["columns"]]
 
 
-def table_columns(table: Mapping[str, np.ndarray], columns: list[str],
+def table_columns(table: Mapping[str, np.ndarray], columns: list[str], rows: int,
                   path: Path) -> np.ndarray:
-    """`[rows, len(columns)]` from a `read_csv` table, refusing a missing column."""
+    """`[rows, len(columns)]` from a `read_csv` table holding exactly `columns`, in any
+    order, and the `rows` its REFERENCE.json promises."""
     missing = [c for c in columns if c not in table]
-    if missing:
-        raise ValueError(f"{path} is missing column(s) {missing}.")
-    rows = len(next(iter(table.values()))) if table else 0
+    extra = [c for c in table if c not in columns]
+    if missing or extra:
+        raise ValueError(f"{path} is missing column(s) {missing} and has unexpected "
+                         f"column(s) {extra}.")
+    check_rows(path, len(next(iter(table.values()))), rows)
     return np.array([table[c] for c in columns]).reshape(len(columns), rows).T
+
+
+def check_rows(path: Path, found: int, promised: int) -> None:
+    """Refuse a fixture shorter or longer than its REFERENCE.json says."""
+    if found != promised:
+        raise ValueError(f"{path} has {found} rows; its REFERENCE.json promises {promised}.")
 
 
 def read_windows(path: str | Path, inputs: Mapping[str, Mapping]) -> dict[str, np.ndarray]:
@@ -713,17 +729,22 @@ def _check_model(model_dir: Path) -> ReferenceCheck:
     reference = json.loads((reference_dir / "REFERENCE.json").read_text(encoding="utf-8"))
     tolerance = reference["tolerance"]
     check_scales("model/reference tolerance", {**tolerance["y"], "state": tolerance["state"]})
-    _, frame = read_csv(reference_dir / "example_input.csv")
+    steps = reference["steps"]
+    index, frame = read_csv(reference_dir / "example_input.csv")
+    check_rows(reference_dir / "example_input.csv", len(index), model.history_steps + steps)
     _, table = read_csv(reference_dir / "expected_output.csv")
-    expected = table_columns(table, model.y_columns, reference_dir / "expected_output.csv")
-    outputs, hidden = model.rollout(frame, len(expected))
+    expected = table_columns(table, model.y_columns, steps,
+                             reference_dir / "expected_output.csv")
+    outputs, hidden = model.rollout(frame, steps)
 
     worst = max_differences(f"{MODEL_GRAPHS} outputs", expected, outputs, model.y_columns)
     error = dict(zip(model.y_columns, map(float, worst)))
     state_error = 0.0
     if model.state_width:
-        _, expected_state = read_csv(reference_dir / "expected_state.csv")
-        target = np.array(list(expected_state.values())).T
+        _, table = read_csv(reference_dir / "expected_state.csv")
+        names = [f"{slot['block']}[{i}]" for slot in model.spec["state"]["slots"]
+                 for i in range(slot["width"])]
+        target = table_columns(table, names, steps, reference_dir / "expected_state.csv")
         state_error = float(max_differences(f"{MODEL_GRAPHS} state", target, hidden,
                                             state_labels(model.state_width)).max())
     return ReferenceCheck("model", error, tolerance["y"], state_error, tolerance["state"])
@@ -732,13 +753,15 @@ def _check_model(model_dir: Path) -> ReferenceCheck:
 def _check_policy(policy_dir: Path) -> ReferenceCheck:
     reference = json.loads((policy_dir / "reference" / "REFERENCE.json").read_text(encoding="utf-8"))
     policy = Policy(policy_dir)
-    actions = policy.act_batch(read_windows(policy_dir / "reference" / "inputs.csv",
-                                            policy.inputs))
+    windows = read_windows(policy_dir / "reference" / "inputs.csv", policy.inputs)
+    for x in windows.values():
+        check_rows(policy_dir / "reference" / "inputs.csv", len(x), reference["windows"])
+    actions = policy.act_batch(windows)
     tolerance = reference["tolerance"]
     check_scales("policy/reference tolerance", tolerance["u"])
     path = policy_dir / "reference" / "expected_actions.csv"
     _, table = read_csv(path)
-    expected = table_columns(table, policy.u_columns, path)
+    expected = table_columns(table, policy.u_columns, reference["windows"], path)
     worst = max_differences("policy commands", expected, actions, policy.u_columns, "window")
     error = dict(zip(policy.u_columns, map(float, worst)))
     differences = np.abs(actions - expected)

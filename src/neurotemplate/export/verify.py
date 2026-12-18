@@ -116,8 +116,10 @@ class Agreement:
     reach: float
 
     def worst_fraction(self, norm_stats: dict[str, dict]) -> float:
-        """The largest output error as a fraction of its column's stretch."""
-        return max(err / norm_stats[c]["stretch"] for c, err in self.y_error.items())
+        """The largest output error as a fraction of its column's stretch; NaN
+        when any is (np.max propagates it, where Python's max can drop it)."""
+        return float(np.max([err / norm_stats[c]["stretch"]
+                             for c, err in self.y_error.items()]))
 
 
 def compare(reference: Rollout, exported: Rollout, y_columns: list[str],
