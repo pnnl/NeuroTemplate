@@ -100,14 +100,22 @@ def test_declare_ladder_thermostat_train(tmp_path, monkeypatch, capsys):
     card = capsys.readouterr().out
     assert "p vs parent" in card
     from neurotemplate.modeling.cli.data import decision_lines
-    saved = json.loads((tmp_path / "ladder" / "zone.decisions.json").read_text(encoding="utf-8"))
+    saved = json.loads((tmp_path / "ladder" / "decisions" / "zone.json").read_text(encoding="utf-8"))
     assert saved["chosen"] == "TiTm" and saved["fit_grid_h"] > saved["forecast_grid_h"]
     assert all(line in card for line in decision_lines(saved["steps"]))
     assert "Agreement across starts: unknown" in card and saved["multistart"] is None
     nt(["data", "ladder", "--config", str(config), "-v", "--starts", "2"])
     card = capsys.readouterr().out
-    saved = json.loads((tmp_path / "ladder" / "zone.decisions.json").read_text(encoding="utf-8"))
+    saved = json.loads((tmp_path / "ladder" / "decisions" / "zone.json").read_text(encoding="utf-8"))
     assert "TiTm: 2/2 starts finite" in card and len(saved["multistart"]["TiTm"]["starts"]) == 2
+    assert "widest parameter" in card and "only for the best eligible child" in card
+    # Records live apart, so `ladder/*.json` stays params (a block named `x.decisions` too).
+    assert sorted(p.name for p in (tmp_path / "ladder").glob("*.json")) == ["zone.json"]
+    repeated = tmp_path / "mine.json"
+    repeated.write_text('{"nodes": {"Ti": 1.0}, "edges": {"Ti-ambient": 2.0, "Ti-ambient": 3.0},'
+                        ' "inputs": {}, "noise": {"Ti": 0.1, "sensor": 0.1}}')
+    with pytest.raises(SystemExit, match=r"--candidate: .*\['Ti-ambient'\] twice"):
+        nt(["data", "ladder", "--config", str(config), "--candidate", str(repeated)])
     nt(["data", "thermostat", "--config", str(config), "--cooling", COOL_SP,
         "--heating", HEAT_SP])
     network = json.loads((tmp_path / "ladder" / "zone.json").read_text(encoding="utf-8"))

@@ -606,6 +606,19 @@ class Multistart:
         return max(values) - min(values) if values else math.nan
 
     @property
+    def capped(self) -> list[Fit]:
+        """The valid fits that ran out of iterations or evaluations."""
+        return [f for f in self.valid if not f.converged]
+
+    def parameter_ratios(self) -> dict[str, float]:
+        """Largest over smallest value of each free parameter across the
+        valid fits: likelihoods can agree while a parameter does not."""
+        if not self.valid:
+            return {}
+        return {k: max(f.values[k] for f in self.valid) / min(f.values[k] for f in self.valid)
+                for k in self.network.free_names()}
+
+    @property
     def agree(self) -> Optional[bool]:
         """Whether the valid fits reach one likelihood; None (unknown) with
         fewer than two."""
@@ -617,7 +630,8 @@ class Multistart:
             return None if not math.isfinite(x) else x
         return {"network": self.network.name, "threads": self.threads,
                 "tolerance": self.tolerance, "agree": self.agree,
-                "spread": number(self.spread),
+                "spread": number(self.spread), "capped": len(self.capped),
+                "parameter_ratios": self.parameter_ratios(),
                 "best_log_likelihood": None if self.best is None else self.best.log_likelihood,
                 "starts": [{"start": start, "finite": f is not None} | ({} if f is None else {
                     "termination": f.termination, "objective": -f.log_likelihood,
@@ -636,9 +650,12 @@ def multistart(network: Network, data: list[Series], starts: list[dict[str, floa
             fits.append(None)
     result = Multistart(network, starts, fits, torch.get_num_threads(), tolerance)
     if result.agree is False:
-        warnings.warn(f"{network.name}: {len(result.valid)} starts reach log-likelihoods "
-                      f"{result.spread:.1f} apart (> {tolerance:g}): each stopped locally, "
-                      "but they found no one answer.", stacklevel=2)
+        ends = ("each stopped on a tolerance, but they found no one answer" if not result.capped
+                else f"{len(result.capped)} of them hit a cap, so the spread may be unfinished "
+                     "fits rather than different local solutions")
+        warnings.warn(f"{network.name}: {len(result.valid)} finite starts reach "
+                      f"log-likelihoods {result.spread:.1f} apart (> {tolerance:g}); {ends}.",
+                      stacklevel=2)
     return result
 
 

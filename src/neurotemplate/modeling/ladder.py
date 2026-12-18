@@ -157,6 +157,7 @@ class Selection:
     parents: dict[str, str]           # rung name -> the rung it extended
     steps: list[Step]
     chosen: str
+    p_stop: float = P_STOP            # the threshold the tests were held to
 
     def log_likelihood(self, name: str) -> float:
         return sum(f.log_likelihood for f in self.fits[name])
@@ -226,10 +227,10 @@ def forward_select(fit_rung: Callable[[Rung, Optional[list[Fit]]], list[Fit]],
         if p > p_stop:
             break
         current = best
-    return Selection(fits, rungs, parents, steps, current.name)
+    return Selection(fits, rungs, parents, steps, current.name, p_stop)
 
 
-def decision_record(selection: Selection, p_stop: float = P_STOP) -> list[dict]:
+def decision_record(selection: Selection) -> list[dict]:
     """Each step of `selection` as plain, JSON-ready data: every child of the
     parent with its fit status, grid, time constants and the rules its modes
     break, zone by zone beside the parent's unresolved count; whether it was
@@ -253,8 +254,8 @@ def decision_record(selection: Selection, p_stop: float = P_STOP) -> list[dict]:
                     selection.log_likelihood(name), selection.n_params(name)),
                 "zones": [_zone_record(c, p) for c, p in zip(fits, parent)]})
         test = None if step.best is None else {
-            "child": step.best, "p_value_approx": step.p_value, "threshold": p_stop,
-            "promoted": step.p_value <= p_stop}
+            "child": step.best, "p_value_approx": step.p_value,
+            "threshold": selection.p_stop, "promoted": step.p_value <= selection.p_stop}
         record.append({"parent": step.parent, "test": test, "children": children})
     return record
 

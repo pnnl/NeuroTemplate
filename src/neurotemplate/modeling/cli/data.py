@@ -34,7 +34,7 @@ from neurotemplate.hooks import load_modeling_hooks
 from neurotemplate.modeling import ladder
 from neurotemplate.modeling import network as nw
 from neurotemplate.modeling import thermostat as th
-from neurotemplate.modeling.blocks import build_blocks, declaration, zone_scale
+from neurotemplate.modeling.blocks import build_blocks, declaration, read_json, zone_scale
 from neurotemplate.modeling.config import ModelingConfig
 from neurotemplate.modeling.ladder import Rung
 from neurotemplate.modeling.network import Fit
@@ -153,8 +153,11 @@ def ladder_main() -> None:
 
     every = _parse_dt_steps(args.dt, freq_s)
     coarse_h, fine_h = every * freq_s / 3600.0, freq_s / 3600.0
-    candidates = {Path(path).stem: json.loads(Path(path).read_text())
-                  for path in args.candidate}
+    try:
+        candidates = {Path(path).stem: read_json(Path(path), "--candidate")
+                      for path in args.candidate}
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
     # A candidate is there to be compared, which only the full card does.
     verbose = args.verbose or bool(candidates)
 
@@ -199,7 +202,9 @@ def ladder_main() -> None:
                 "scale, and its `scale` entries.") from None
 
     out_dir = Path("ladder")
-    out_dir.mkdir(exist_ok=True)
+    # Records apart from params: a block may be named anything, `x.decisions` included.
+    decisions_dir = out_dir / "decisions"
+    decisions_dir.mkdir(parents=True, exist_ok=True)
     fitted, skipped_blocks = [], []
     for zone in zones:
         selection = select([zone], solar=zone.solar is not None)
@@ -223,7 +228,7 @@ def ladder_main() -> None:
             skipped_blocks.append(zone.block)
         record = ladder.decision_record(selection)
         starts = multistarts(zone, selection) if args.starts > 1 else {}
-        (out_dir / f"{zone.block}.decisions.json").write_text(json.dumps(
+        (decisions_dir / f"{zone.block}.json").write_text(json.dumps(
             {"block": zone.block, "zone": zone.zone, "chosen": selection.chosen,
              "fit_grid_h": coarse_h, "forecast_grid_h": fine_h, "steps": record,
              "multistart": {name: m.record() for name, m in starts.items()} or None},
@@ -244,7 +249,7 @@ def ladder_main() -> None:
 
     if fitted:
         print(f"params in {out_dir}/*.json")
-    print(f"each step's decision in {out_dir}/<block>.decisions.json")
+    print(f"each step's decision in {decisions_dir}/<block>.json")
     if skipped_blocks:
         # Said once more at the end: on many zones the per-zone lines scroll past.
         print(f"Skipped {len(skipped_blocks)} of {len(zones)} blocks (no params file; give "
@@ -306,9 +311,10 @@ def _print_ladder_card(zone: ThermalZone, selection, record: list[dict],
     else:
         print(f"  wrote: {path}  — the block takes it as "
               f"`\"params\": {{\"rc_network\": \"{path}\"}}`; edit it as you like.")
-    print("  p vs parent: under 0.05, the rung earned its extra node over the one it "
-          "extends (a likelihood-ratio test; approximate, since each child nests its parent "
-          "at a boundary and only the best eligible one is tested). white: under 0.05, the "
+    print(f"  p vs parent: a likelihood-ratio test against the rung it extends, held to "
+          f"{selection.p_stop:g} only for the best eligible child (approximate: each child "
+          "nests its parent at a boundary). A child that adds an unresolved mode is not "
+          "eligible however small its p. white: under 0.05, the "
           f"one-step errors still follow a pattern over {ladder.WHITENESS_HOURS:g} h that the network "
           "misses (Ljung–Box). RMSE: forecast error on dev, an hour and a day ahead.")
 
@@ -323,7 +329,8 @@ def _p_text(p: float) -> str:
 
 def _failed_notes(selection) -> list[str]:
     """The extensions left out because their fit failed."""
-    return [f"Could not fit {', '.join(step.failed)} (the likelihood went non-finite); "
+    return [f"Could not fit {', '.join(step.failed)} (the likelihood or its curvature went "
+            "non-finite); "
             f"left out of the selection from {step.parent}."
             for step in selection.steps if step.failed]
 
@@ -339,8 +346,11 @@ def _agreement_lines(starts: dict[str, nw.Multistart]) -> list[str]:
         verdict = {None: "unknown (under two finite fits)", True: "agree",
                    False: "DISAGREE: no one answer"}[m.agree]
         best = "" if m.best is None else f", best log L {m.best.log_likelihood:.1f}"
+        ratios = m.parameter_ratios()
+        widest = (f"; widest parameter {max(ratios, key=ratios.get)} "
+                  f"×{max(ratios.values()):.3g} across starts" if ratios else "")
         lines.append(f"{name}: {len(m.valid)}/{len(m.starts)} starts finite ({ends}){best}, "
-                     f"spread {m.spread:.2f} against {m.tolerance:g}: {verdict}.")
+                     f"spread {m.spread:.2f} against {m.tolerance:g}: {verdict}{widest}.")
     return lines
 
 
@@ -362,14 +372,15 @@ def _step_headline(step: dict) -> str:
 
 def decision_lines(record: list[dict]) -> list[str]:
     """`ladder.decision_record` as the card prints it: the same data the
-    `.decisions.json` file holds."""
+    `ladder/decisions/<block>.json` file holds."""
     lines = []
     for step in record:
         lines.append(_step_headline(step))
         for child in step["children"]:
             name = child["child"]
             if child["fit"] == "failed":
-                lines.append(f"  {name}: fit failed (non-finite likelihood); not eligible.")
+                lines.append(f"  {name}: fit failed (non-finite likelihood or curvature); "
+                             "not eligible.")
                 continue
             lines.append(f"  {name}: log L {child['log_likelihood']:.1f}, "
                          f"{child['n_params']} params, p ≈ {_p_text(child['p_value_approx'])} "

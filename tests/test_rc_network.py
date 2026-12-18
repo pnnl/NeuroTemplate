@@ -616,7 +616,7 @@ def test_a_failed_fit_is_recorded_and_the_ladder_goes_on():
         "TiTe": _fit_stub(50.0, 8, [RESOLVED, (10.0, 1.0)])})
     assert selection.chosen == "TiTe" and record[0]["test"]["promoted"]
     assert {"child": "TiTm", "fit": "failed", "eligible": False} in record[0]["children"]
-    assert "TiTm: fit failed (non-finite likelihood); not eligible." in text
+    assert "TiTm: fit failed (non-finite likelihood or curvature); not eligible." in text
     assert record[1]["parent"] == "TiTe" and record[1]["test"] is None
 
 
@@ -676,7 +676,7 @@ def test_local_stops_at_different_likelihoods_disagree_with_a_warning(monkeypatc
     net, series = _ti_series()
     ends = iter([7805.7, 4779.1, 8345.4])
     monkeypatch.setattr(nw, "fit", lambda *args: _fit_stub(next(ends), 5, [RESOLVED]))
-    with pytest.warns(UserWarning, match=r"3 starts reach log-likelihoods 3566.3 apart"):
+    with pytest.warns(UserWarning, match=r"3 finite starts reach log-likelihoods 3566.3 apart.*each stopped on a tolerance"):
         result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 3))
     assert result.agree is False and result.best.log_likelihood == 8345.4
     assert all(f.converged for f in result.fits)
@@ -685,3 +685,44 @@ def test_local_stops_at_different_likelihoods_disagree_with_a_warning(monkeypatc
 def test_a_network_without_nodes_is_refused():
     with pytest.raises(ValueError, match="network 'room': it has no nodes"):
         nw.parse_declaration(_decl({}, {}, noise={"sensor": 0.1}, inputs={}), "room")
+
+
+def test_the_record_holds_the_threshold_the_selection_used():
+    fits = {"Ti": _fit_stub(0.0, 4, [RESOLVED]),
+            "TiTm": _fit_stub(1.0, 8, [RESOLVED, (20.0, 2.0)]),
+            "TiTe": _fit_stub(0.5, 8, [RESOLVED, (10.0, 1.0)])}
+
+    def fit_rung(rung, parents):
+        if rung.name not in fits:
+            raise nw.FitFailed(rung.name)
+        return [fits[rung.name]]
+
+    selection = ladder.forward_select(fit_rung, solar=False, p_stop=0.9)
+    test = ladder.decision_record(selection)[0]["test"]
+    assert selection.chosen == "TiTm" and test["threshold"] == 0.9 and test["promoted"]
+
+
+def test_capped_starts_are_not_called_local_solutions(monkeypatch):
+    from dataclasses import replace
+    net, series = _ti_series()
+    with pytest.warns(UserWarning, match="3 of them hit a cap"):
+        result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 3, scale=0.5, seed=1),
+                               max_iter=2)
+    assert len(result.capped) == 3 and result.record()["capped"] == 3
+    capped = replace(_fit_stub(10.0, 5, [RESOLVED]), converged=False, termination="evaluation cap")
+    ends = iter([_fit_stub(0.0, 5, [RESOLVED]), capped])
+    monkeypatch.setattr(nw, "fit", lambda *args: next(ends))
+    with pytest.warns(UserWarning, match="1 of them hit a cap, so the spread may be unfinished"):
+        assert nw.multistart(net, [series], nw.perturbed_starts(net, None, 2)).agree is False
+
+
+def test_starts_report_how_far_each_parameter_moves(monkeypatch):
+    from dataclasses import replace
+    net, series = _ti_series()
+    stub = _fit_stub(0.0, 5, [RESOLVED])
+    ends = iter([replace(stub, network=net, values={k: 1.0 for k in net.free_names()}),
+                 replace(stub, network=net, values={k: 100.0 if k == "C_Ti" else 1.0
+                                                    for k in net.free_names()})])
+    monkeypatch.setattr(nw, "fit", lambda *args: next(ends))
+    result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 2))
+    assert result.agree is True and result.parameter_ratios()["C_Ti"] == 100.0

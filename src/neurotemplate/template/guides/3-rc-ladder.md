@@ -38,14 +38,15 @@ Start from the zone you declared in `2-rc-network.md`.
    step's decision: which larger networks were eligible, the rule that
    barred the rest (a time constant with an infinite error bar, slower than
    the record, or faster than a tenth of a step) and the one test applied.
-   The same record is saved in `ladder/<block>.decisions.json`. Then notes
+   The same record is saved in `ladder/decisions/<block>.json`. Then notes
    on anything the data couldn't pin down.
 
    A fit that says it converged only stopped on its own. Whether a
    slightly different start lands on the same answer is unknown until you
    check: `--starts 4` refits every rung from four seeded starts and says
-   whether their likelihoods agree (four times the fitting time; the
-   choice and the file it wrote stay the same).
+   whether their likelihoods agree, and how far each parameter moves
+   (four times the fitting time; the choice and the file it wrote stay
+   the same).
 
 3. **Hold it against yours.** Save the network you wrote as JSON, from
    Python in this folder:
