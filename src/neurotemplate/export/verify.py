@@ -28,7 +28,9 @@ import numpy as np
 import pandas as pd
 import torch
 
-from neurotemplate.export.runtime import Model
+from neurotemplate.export.runtime import (
+    MODEL_GRAPHS, Model, check_scales, max_differences, state_labels,
+)
 from neurotemplate.export.state import read_state
 from neurotemplate.modeling.contract import contract_model
 from neurotemplate.modeling.contract import stateful_blocks
@@ -114,27 +116,32 @@ class Agreement:
     reach: float
 
     def worst_fraction(self, norm_stats: dict[str, dict]) -> float:
-        """The largest output error as a fraction of its column's stretch."""
-        return max(err / norm_stats[c]["stretch"] for c, err in self.y_error.items())
+        """The largest output error as a fraction of its column's stretch; NaN
+        when any is (np.max propagates it, where Python's max can drop it)."""
+        return float(np.max([err / norm_stats[c]["stretch"]
+                             for c, err in self.y_error.items()]))
 
 
 def compare(reference: Rollout, exported: Rollout, y_columns: list[str],
             norm_stats: dict[str, dict]) -> Agreement:
-    if reference.y.shape != exported.y.shape:
-        raise ValueError(f"rollout shapes differ: torch {reference.y.shape}, "
-                         f"onnx {exported.y.shape}")
-    y_error = {c: float(np.abs(exported.y[:, i] - reference.y[:, i]).max())
-               for i, c in enumerate(y_columns)}
-    state_error = (float(np.abs(exported.state - reference.state).max())
-                   if reference.state.size else 0.0)
-    return Agreement(y_error=y_error, state_error=state_error,
+    """The package's rollout against the trained model's. Refuses a shape,
+    channel count or non-finite value that would make the worst error mean
+    nothing (see `runtime.max_differences`)."""
+    worst = max_differences(f"{MODEL_GRAPHS} outputs", reference.y, exported.y, y_columns)
+    width = reference.state.shape[-1] if reference.state.ndim == 2 else 0
+    state = max_differences(f"{MODEL_GRAPHS} state", reference.state, exported.state,
+                            state_labels(width))
+    return Agreement(y_error=dict(zip(y_columns, map(float, worst))),
+                     state_error=float(state.max(initial=0.0)),
                      reach=reach(reference, y_columns, norm_stats))
 
 
 def reach(rollout: Rollout, y_columns: list[str],
           norm_stats: dict[str, dict]) -> float:
     """The largest |y - shift| / stretch a rollout hit; nan or inf when it
-    went non-finite."""
+    went non-finite. Refuses a stretch that is not positive and finite, which
+    would pass for a blow-up."""
+    check_scales("output stretch", {c: norm_stats[c]["stretch"] for c in y_columns})
     shift = np.array([norm_stats[c]["shift"] for c in y_columns])
     stretch = np.array([norm_stats[c]["stretch"] for c in y_columns])
     return float((np.abs(rollout.y - shift) / stretch).max())
@@ -148,7 +155,8 @@ def blew_up(reach: float) -> bool:
 def require_agreement(agreement: Agreement, norm_stats: dict[str, dict]) -> None:
     """Refuse an export whose graphs are not the trained model."""
     worst = agreement.worst_fraction(norm_stats)
-    if worst > AGREEMENT_TOL or agreement.state_error > AGREEMENT_TOL:
+    # Written so that a NaN fails: it is never <= anything.
+    if not (worst <= AGREEMENT_TOL and agreement.state_error <= AGREEMENT_TOL):
         raise RuntimeError(
             "REFUSING TO WRITE: the exported graphs do not reproduce the "
             f"trained model (worst output error {worst:.2e} of its column's "

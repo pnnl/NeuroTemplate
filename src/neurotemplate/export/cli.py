@@ -23,7 +23,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from neurotemplate.common.data_utils import get_data
+from neurotemplate.common.data_utils import load_split
 from neurotemplate.control.load import load_trained_policy
 from neurotemplate.control.windows import load_control_splits
 from neurotemplate.export.dynamics import export_model
@@ -37,6 +37,9 @@ from neurotemplate.modeling.load import load_trained_dynamics
 def _common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--run_id", required=True, help="MLflow run to export.")
     parser.add_argument("--out", required=True, help="Package directory to write.")
+    parser.add_argument("--timestep_tolerance_seconds", type=float, default=None,
+                        help="Allowed deviation per interval in seconds (default: saved setting, "
+                             "normally 10). Use 0 for exact spacing.")
     parser.add_argument("--description", default=None,
                         help="One line describing it, for README and describe().")
     parser.add_argument("--format", choices=list(GRAPH_SUFFIX), default="onnx",
@@ -83,11 +86,14 @@ def model_main() -> None:
     # Export and verification run on the CPU, whatever this machine has.
     dyn_sys, cfg, nm_mapping, norm_stats = load_trained_dynamics(
         args.run_id, run_dir=args.run_dir, device="cpu")
-    frame, timestep_seconds = get_data(args.data)
+    if args.timestep_tolerance_seconds is not None:
+        cfg.timestep_tolerance_seconds = args.timestep_tolerance_seconds
+    [frame], _ = load_split([args.data], "--data", cfg.steps_per_hour, args.run_id,
+                            cfg.timestep_tolerance_seconds)
 
     result = export_model(
         dyn_sys=dyn_sys, cfg=cfg, nm_mapping=nm_mapping, norm_stats=norm_stats,
-        frame=frame, timestep_seconds=timestep_seconds, run_id=args.run_id,
+        frame=frame, run_id=args.run_id,
         out_dir=Path(args.out),
         description=args.description, graph_format=args.graph_format,
         exporter=args.exporter, fixture_steps=args.fixture_steps,
@@ -112,17 +118,18 @@ def policy_main() -> None:
     args = get_policy_args(sys.argv[1:])
     policy_node, cl_system, cfg, sysid_cfg, nm_mapping, norm_stats = (
         load_trained_policy(args.run_id, run_dir=args.run_dir, device="cpu"))
+    if args.timestep_tolerance_seconds is not None:
+        cfg.timestep_tolerance_seconds = args.timestep_tolerance_seconds
     _, _, test_dfs = load_control_splits(cfg, nm_mapping)
     if cfg.policy == "mpc":
         # MPC plans through the surrogate, so the package carries it as
         # model/, verified on the control run's own test split.
         dyn_sys, sysid_cfg, _, _ = load_trained_dynamics(
             cfg.sysid_run_id, run_dir=cfg.run_dir, device="cpu")
-        frame = test_dfs[0]
         model = export_model(
             dyn_sys=dyn_sys, cfg=sysid_cfg, nm_mapping=nm_mapping, norm_stats=norm_stats,
-            frame=frame, timestep_seconds=(frame.index[1] - frame.index[0]).total_seconds(),
-            run_id=cfg.sysid_run_id, out_dir=Path(args.out), graph_format="torch",
+            timestep_tolerance_seconds=cfg.timestep_tolerance_seconds,
+            frame=test_dfs[0], run_id=cfg.sysid_run_id, out_dir=Path(args.out), graph_format="torch",
             exporter=args.exporter)
         print(f"exported its surrogate, run {cfg.sysid_run_id}, as torch programs: "
               f"verified {model.steps_verified} open-loop steps")

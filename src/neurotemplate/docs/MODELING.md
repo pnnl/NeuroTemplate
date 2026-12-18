@@ -355,8 +355,21 @@ are the better guide to a surrogate for control.
 
 ## Preparing the record
 
-The loader refuses an unevenly spaced timestamp or a NaN; training never
-invents data. `neurotemplate.prep` has small functions for cleaning a
+The loader allows **10 seconds of jitter per interval** by default. A
+five-minute model accepts 290 through 310 seconds between adjacent rows.
+Timestamps must increase strictly. The loader keeps the original timestamps
+and elapsed times without filling gaps or resampling.
+
+For a new model, the median interval of the first training file sets the
+nominal step for every split. A trained model keeps its saved step. Window
+durations must still span a whole number of nominal steps.
+
+Set `timestep_tolerance_seconds: 2` in a model or control config, or pass
+`--set timestep_tolerance_seconds=2` when training. Use zero for strict
+spacing. Choose a tolerance smaller than your sampling interval to catch
+missing samples, especially for high-frequency data.
+
+`neurotemplate.prep` has small functions for cleaning a
 record yourself. They work on a pandas Series or DataFrame with a
 DatetimeIndex, and the library never calls them:
 
@@ -384,6 +397,11 @@ belongs in your prep script.
 # Score a run on other data.
 nt model load --run_id <run> --data data/next_week.csv
 ```
+
+Each interval is checked against the trained timestep. Override the saved
+tolerance with `--timestep_tolerance_seconds 2` on `nt model load` or with
+`evaluate_run(..., timestep_tolerance_seconds=2)`. Older runs default to
+10 seconds. Resample data on a different grid in your prep script.
 
 From Python, each command is one call, and a training call opens and closes
 its own MLflow run:

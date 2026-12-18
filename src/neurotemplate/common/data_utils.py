@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import warnings
 from pathlib import Path
@@ -7,6 +8,10 @@ from typing import Optional, TypedDict
 import numpy as np
 import pandas as pd
 import torch
+from neurotemplate.common.config import (
+    DEFAULT_TIMESTEP_TOLERANCE_SECONDS, ConfigError, check_timestep_tolerance,
+    timestep_microseconds,
+)
 from neurotemplate.common.data_file import TIME_NAMES, load_data_file
 
 from neurotemplate._typing import beartype
@@ -38,7 +43,7 @@ def read_timestamped_csv(path: str) -> pd.DataFrame:
 
     The time column is auto-detected by name. Rows are left as recorded:
     nothing here checks the spacing, so a gap or a ragged step survives for
-    whoever reads the result (`get_data` refuses one; `nt data plot` shows it).
+    whoever reads the result. `get_data` checks the grid within tolerance.
     """
     df = pd.read_csv(path)
 
@@ -62,47 +67,51 @@ def read_timestamped_csv(path: str) -> pd.DataFrame:
     return df.drop(columns=t_col).set_index(pd.DatetimeIndex(parsed_ts, name="timestamp"))
 
 
-@beartype
-def get_data(path: str) -> tuple[pd.DataFrame, float]:
-    """Load one CSV onto a regular DatetimeIndex, with a `sec_elapsed` column.
-
-    Returns `(df, timestep_seconds)`. The time column is auto-detected by name
-    (`read_timestamped_csv`). The timestep is the most common spacing between
-    rows, and every row must keep it: the loader neither fills nor splits at
-    a gap, so a missing or out-of-order timestamp is refused with where it
-    happens.
-    """
-    df = read_timestamped_csv(path)
-
-    spacing = df.index.to_series().diff().iloc[1:]
+def frame_timestep(index: pd.DatetimeIndex, where: str, expected_seconds: Optional[float],
+                   timestep_tolerance_seconds: float) -> float:
+    """Check every interval against one nominal step, leaving timestamps untouched."""
+    check_timestep_tolerance(timestep_tolerance_seconds)
+    if not isinstance(index, pd.DatetimeIndex) or index.hasnans:
+        raise ValueError(f"{where}: expected valid timestamps.")
+    spacing = index.to_series().diff().iloc[1:]
     if spacing.empty:
-        raise ValueError(f"{path}: need at least two rows to find the timestep.")
+        raise ValueError(f"{where}: need at least two rows to find the timestep.")
     backwards = spacing[spacing <= pd.Timedelta(0)]
     if not backwards.empty:
-        raise ValueError(
-            f"{path}: timestamps must be strictly increasing; "
-            f"{backwards.index[0]} does not come after the row before it "
-            f"({len(backwards)} such row(s))."
-        )
-    step = spacing.mode().iloc[0]
-    off_step = spacing[spacing != step]
+        raise ValueError(f"{where}: timestamps must be strictly increasing; "
+                         f"{backwards.index[0]} does not come after the row before it.")
+
+    step = (spacing.median() if expected_seconds is None
+            else pd.Timedelta(seconds=expected_seconds))
+    off_step = spacing[(spacing - step).abs() > pd.Timedelta(seconds=timestep_tolerance_seconds)]
     if not off_step.empty:
         row = off_step.index[0]
+        if expected_seconds is not None:
+            raise ValueError(f"{where}: rows are {_seconds(off_step.iloc[0].total_seconds())} s "
+                             f"apart, expected {_seconds(expected_seconds)} s "
+                             f"(tolerance {timestep_tolerance_seconds:g} s) at {row}. "
+                             "Resample the data in preparation or use a matching model.")
         raise ValueError(
-            f"{path}: timestamps are not evenly spaced. The timestep is {step}, "
+            f"{where}: timestamps are not evenly spaced. The timestep is {step}, "
             f"but {len(off_step)} row(s) break it, the first at "
             f"{row} ({off_step.iloc[0]} after the row before). "
-            "Gaps are not filled or split automatically: repair the record, or "
-            "split the file at each gap and list the pieces in data.yaml."
+            "Repair the record or split the file at each gap."
         )
-    freq_seconds = step.total_seconds()
+    return expected_seconds if expected_seconds is not None else step / pd.Timedelta(seconds=1)
 
-    # get datetime in seconds from epoch
-    # to undo this, run pd.to_datetime(1e9*df['time_sec'])+start_time
-    df['sec_elapsed'] = [date.timestamp() for date in df.index]
-    df['sec_elapsed'] -= df['sec_elapsed'].iloc[0]
+
+@beartype
+def get_data(path: str, timestep_tolerance_seconds: float = DEFAULT_TIMESTEP_TOLERANCE_SECONDS,
+             *, expected_seconds: Optional[float] = None,
+             where: Optional[str] = None) -> tuple[pd.DataFrame, float]:
+    """Return the original rows, elapsed seconds and the nominal timestep.
+    Without a known grid, estimate the step from the median interval."""
+    df = read_timestamped_csv(path)
+    freq_seconds = frame_timestep(df.index, where or path, expected_seconds,
+                                  timestep_tolerance_seconds)
+
+    df["sec_elapsed"] = (df.index - df.index[0]).total_seconds()
     df.attrs["path"] = str(path)   # for error messages that name the file
-
     return df, freq_seconds
 
 
@@ -173,17 +182,46 @@ def _warn_timestamp_overlap(
         )
 
 
-def load_split(paths: list[str], name: str) -> tuple[list[pd.DataFrame], float]:
+def model_timestep_seconds(steps_per_hour: Optional[float], where: str) -> float:
+    if steps_per_hour is None:
+        raise ConfigError(f"{where}: the model records no timestep (`steps_per_hour`) "
+                          "to check the data against.")
+    return float(timestep_microseconds(steps_per_hour) / 1_000_000)
+
+
+def check_timestep(seconds: float, steps_per_hour: Optional[float], where: str,
+                   timestep_tolerance_seconds: float = DEFAULT_TIMESTEP_TOLERANCE_SECONDS) -> None:
+    """Check a supplied timestep against the trained model's grid."""
+    check_timestep_tolerance(timestep_tolerance_seconds)
+    expected = model_timestep_seconds(steps_per_hour, where)
+    if (not math.isfinite(seconds) or seconds <= 0
+            or not expected - timestep_tolerance_seconds <= seconds <= expected + timestep_tolerance_seconds):
+        raise ValueError(f"{where}: rows are {_seconds(seconds)} s apart, but the model "
+                         f"was trained on {_seconds(expected)} s steps "
+                         f"(tolerance {timestep_tolerance_seconds:g} s).")
+
+
+def _seconds(value) -> str:
+    """Seconds to the microsecond, without trailing zeros: 300, 0.5, 300.000001."""
+    return f"{float(value):.6f}".rstrip("0").rstrip(".")
+
+
+def load_split(paths: list[str], name: str, steps_per_hour: Optional[float] = None,
+               run_id: Optional[str] = None,
+               timestep_tolerance_seconds: float = DEFAULT_TIMESTEP_TOLERANCE_SECONDS,
+               ) -> tuple[list[pd.DataFrame], float]:
     """Read every CSV in `paths` and return (dfs, shared_freq_seconds).
 
-    Each file must have the same sampling frequency. Returns a list of one df for
+    Check every interval against the model step or, during training, the
+    first file's median within the configured tolerance. Returns a list of one df for
     the single-path case so callers always iterate. Whether a column may hold a gap
     depends on who reads it: see `check_complete`.
     """
     if not paths:
         raise ValueError(f"{name} split has no data paths.")
     dfs: list[pd.DataFrame] = []
-    freq: Optional[float] = None
+    run = f"run {run_id}, " if run_id else ""
+    freq = model_timestep_seconds(steps_per_hour, name) if steps_per_hour is not None else None
     for i, path in enumerate(paths):
         if not Path(path).exists():
             folder = Path(path).parent
@@ -194,14 +232,8 @@ def load_split(paths: list[str], name: str) -> tuple[list[pd.DataFrame], float]:
                 f"{name} data file not found: {path} (relative paths are read "
                 f"from the working directory, {Path.cwd()}).{there}"
             )
-        df, f = get_data(path)
-        if freq is None:
-            freq = f
-        elif f != freq:
-            raise ValueError(
-                f"{name}[{i}] freq ({f}) != {name}[0] freq ({freq}) "
-                f"(path: {path})"
-            )
+        df, freq = get_data(path, timestep_tolerance_seconds, expected_seconds=freq,
+                            where=f"{run}{name}[{i}] ({path})")
         dfs.append(df)
     return dfs, freq
 
@@ -237,17 +269,17 @@ def get_data_splits(cfg) -> tuple[
     """Load train/dev/test CSVs (one or many per split, as `data.yaml` lists them) and
     validate. Returns three lists of dataframes (length >= 1) plus the shared sampling
     frequency. Downstream code iterates the lists so the single-file case requires no
-    special handling.
+    special handling. Once `cfg.steps_per_hour` is set (a control run reads it from its
+    surrogate) every file must have that timestep.
     """
     data_file = load_data_file(cfg.data_file)
-    train_dfs, train_freq = load_split(data_file.train, "train")
-    dev_dfs, dev_freq = load_split(data_file.dev, "dev")
-    test_dfs, test_freq = load_split(data_file.test, "test")
-
-    if train_freq != dev_freq:
-        raise ValueError(f"Train freq != dev freq: {train_freq} vs {dev_freq}")
-    if train_freq != test_freq:
-        raise ValueError(f"Train freq != test freq: {train_freq} vs {test_freq}")
+    steps_per_hour, run_id = cfg.steps_per_hour, getattr(cfg, "sysid_run_id", None)
+    tolerance = cfg.timestep_tolerance_seconds
+    train_dfs, train_freq = load_split(data_file.train, "train", steps_per_hour, run_id, tolerance)
+    if steps_per_hour is None:
+        steps_per_hour = 3600.0 / train_freq
+    dev_dfs, _ = load_split(data_file.dev, "dev", steps_per_hour, run_id, tolerance)
+    test_dfs, _ = load_split(data_file.test, "test", steps_per_hour, run_id, tolerance)
 
     dev_dfs, test_dfs = _validate_split_columns(train_dfs, dev_dfs, test_dfs)
 
