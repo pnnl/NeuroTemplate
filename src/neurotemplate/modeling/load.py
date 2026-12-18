@@ -71,6 +71,9 @@ def config_from_run_params(run_id: str, cls: type = ModelingConfig):
             f"longer defines: {', '.join(stale)}. It was trained by an older "
             "version; retrain it."
         )
+    if wants_control:
+        # Logged before the objective was versioned: it trained on version 1's timing.
+        params.setdefault("objective_version", 1)
     return dict_to_dataclass(params, cls)
 
 

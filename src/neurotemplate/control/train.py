@@ -148,7 +148,7 @@ def train_control(cfg: ControlConfig,
     balance_out = run_objective_pass(problem, balance_batch)
     balance = objective_balance(loss, balance_out)
     power = power_term(cfg, nm_mapping)
-    power_diag = (power_diagnostics(power, balance_out, hmax)
+    power_diag = (power_diagnostics(power, balance_out, hmax, objective.version)
                   if power is not None and objective.reads_power else None)
     notes = objective_notes(objective, cfg)
 

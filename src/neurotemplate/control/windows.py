@@ -67,31 +67,56 @@ def horizons(cfg, sysid_cfg) -> tuple[int, int, int]:
     a policy read `past` of them."""
     h_sys = sysid_cfg.history_steps
     h_ctrl = cfg.history_steps
-    return h_sys, h_ctrl, max(h_sys, h_ctrl)
+    # A version-2 `first_difference` starts from the last applied command, which a
+    # window holds only from Hmax = 2 on.
+    differences = any(entry.get("map") == "first_difference" for entry in cfg.losses.values())
+    floor = 2 if differences and cfg.objective_version >= 2 else 1
+    return h_sys, h_ctrl, max(h_sys, h_ctrl, floor)
 
 
 @beartype
-def scored_steps(key: str, hmax: int) -> slice:
+def scored_steps(key: str, hmax: int, held: bool = False, lead: int = 0) -> slice:
     """Time slice of `key` covering the P scored steps of a closed-loop rollout.
 
-    Scored step k is the transition into index hmax + k. Every key is read at
-    that index except U, which is read one index earlier: U[hmax - 1 + k] is
-    the command the policy chose from the signals at hmax - 1 + k, and the
-    dynamics applied it in that same rollout step to produce yn[hmax + k].
+    Scored step k is the transition from index hmax - 1 + k into hmax + k. yn and t
+    are read at its end, hmax + k: the output, or a meter over the step. U is read at
+    its start: U[hmax - 1 + k] is the command the policy chose from the signals at
+    hmax - 1 + k, and the dynamics applied it in that same rollout step to produce
+    yn[hmax + k]. A D or reference column is read at the end, unless `held`: a
+    start-held signal (a price, a cap, what a power hook reads) is in force over the
+    step that starts at its row, so it is read at the start too.
+
+    D, t and R hold hmax + P rows after the rollout (`ForecastSystem`), so a held
+    slice stops one row short of their end. `lead` prepends that many earlier rows,
+    the value a version-2 `first_difference` starts from.
     Works on tensors and on neuromancer variables alike.
     """
-    start = hmax - 1 if key == "U" else hmax
-    return slice(start, None)
+    start, end = (hmax - 1, None) if key == "U" else (hmax - 1, -1) if held else (hmax, None)
+    if start - lead < 0:
+        raise ValueError(f"{key} holds no row before its first scored step (hmax {hmax}).")
+    return slice(start - lead, end)
 
 
 @beartype
 def scored_series(objective: Objective, name: str, data: dict, hmax: int,
-                  nm_mapping: dict[str, list[str]]) -> torch.Tensor:
-    """One named Y, U, D or reference column over the scored horizon, [b, P]."""
+                  nm_mapping: dict[str, list[str]], held: bool = False,
+                  lead: int = 0) -> torch.Tensor:
+    """One named Y, U, D or reference column over the scored horizon, [b, P + lead].
+    `held` reads a D or reference column at each step's start, in version 2 only."""
     role = objective.roles[name]
     key = ROLE_KEYS[role]
     j = objective.columns_of(role, nm_mapping).index(name)
-    return data[key][:, scored_steps(key, hmax), j]
+    held = held and objective.version >= 2
+    return data[key][:, scored_steps(key, hmax, held, lead), j]
+
+
+@beartype
+def power_inputs(data: dict, hmax: int, version: int) -> tuple:
+    """(yn, U, D) over the scored horizon, as a power hook reads them: the meter at
+    each step's end, the command and (version 2) the disturbances held over it."""
+    return (data["yn"][:, scored_steps("yn", hmax), :],
+            data["U"][:, scored_steps("U", hmax), :],
+            data["D"][:, scored_steps("D", hmax, held=version >= 2), :])
 
 
 def _with_draw(path: str, records: list[DataFrame]) -> DataFrame:

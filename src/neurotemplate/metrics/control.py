@@ -80,10 +80,14 @@ class EnergyMetrics:
     peak_power: float        # worst instantaneous draw anywhere
     mean_window_peak: float  # mean of per-window maxima — demand-charge proxy
     # Mean over windows of ∫w·power dt, per weight column a power term carries
-    # (a tariff, a carbon series). Units are w·power·h, and the library
-    # converts nothing: a `power_metric` in Watts against a tariff in $/kWh
-    # is off by 1000.
+    # (a tariff, a carbon series), signed: an export is a credit. Units are
+    # w·power·h, unconverted.
     weighted_energy: dict[str, float] = field(default_factory=dict)
+    min_power: float = 0.0       # lowest instant: below 0 is an export, or an
+    frac_negative: float = 0.0   # import-only meter predicted negative this often
+    # The same integral with power in kW (`power_unit`), per weight: the bill in the
+    # tariff's money for a tariff per kWh. Empty when `power_unit` is undeclared.
+    bill: dict[str, float] = field(default_factory=dict)
 
 
 # A command within this share of the actuation range of a bound counts as
@@ -222,14 +226,15 @@ def comfort_metrics(
 
 @beartype
 def energy_metrics(power: torch.Tensor, step_hours: float,
-                   weights: Optional[dict[str, torch.Tensor]] = None
-                   ) -> EnergyMetrics:
+                   weights: Optional[dict[str, torch.Tensor]] = None,
+                   kw_per_unit: Optional[float] = None) -> EnergyMetrics:
     """
     Args:
         power: [batch, time] instantaneous power per rollout window.
         step_hours: rollout timestep in hours.
         weights: {column: [batch, time]} per-step weights in physical units
             (a tariff), co-indexed with `power`.
+        kw_per_unit: `power_unit` as kW, for the bill; None: no bill.
 
     Peak conventions, both reported because they answer different questions:
     `peak_power` is the worst instant anywhere in the evaluation, while
@@ -249,16 +254,19 @@ def energy_metrics(power: torch.Tensor, step_hours: float,
 
     power = power.detach().cpu()
     window_peaks = power.max(dim=1).values
+    weighted = {name: float((power * weight.detach().cpu()).sum(dim=1).mean()) * step_hours
+                for name, weight in weights.items()}
 
     return EnergyMetrics(
         mean_power=float(power.mean()),
         total_energy=float(power.sum(dim=1).mean()) * step_hours,
         peak_power=float(power.max()),
         mean_window_peak=float(window_peaks.mean()),
-        weighted_energy={
-            name: float((power * weight.detach().cpu()).sum(dim=1).mean()) * step_hours
-            for name, weight in weights.items()
-        },
+        weighted_energy=weighted,
+        min_power=float(power.min()),
+        frac_negative=float((power < 0).float().mean()),
+        bill={} if kw_per_unit is None else {
+            name: value * kw_per_unit for name, value in weighted.items()},
     )
 
 

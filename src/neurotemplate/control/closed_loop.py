@@ -21,6 +21,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from neurotemplate.common.data_utils import parse_column_unit
 from neurotemplate.nm.system import SystemPreview
 from neurotemplate.nm.problem import Problem
 from neurotemplate.nm.loss import Loss, PenaltyLoss
@@ -28,7 +29,7 @@ from neurotemplate.nm.loss import Loss, PenaltyLoss
 from neurotemplate.control.losses import (
     POWER, LossTerm, apply_map, resolve_objective, window_power_mean,
 )
-from neurotemplate.control.windows import horizons, scored_series, scored_steps
+from neurotemplate.control.windows import horizons, power_inputs, scored_series
 from neurotemplate.modeling.dynamics import make_reset_init
 from neurotemplate.modeling.rollout import WindowedSystem
 from neurotemplate.hooks import load_control_hooks
@@ -41,8 +42,8 @@ class ForecastSystem(WindowedSystem):
 
     D, t and R arrive `forecast_tail` rows longer than the rollout so the policy's
     preview reads real rows to the end (see `windows`). Every loss, metric and plot
-    slices them with `scored_steps`, which runs to the end of the key, so they are cut
-    back to yn's length here, once.
+    slices them with `scored_steps`, which counts from the end of the key, so they
+    are cut back to yn's length here, once.
     """
 
     def forward(self, input_dict):
@@ -86,8 +87,22 @@ def power_term(cfg, nm_mapping: dict[str, list[str]]):
     channels = power_channels(hooks, nm_mapping)
     if not channels:
         return None
+    check_power_unit(cfg.power_unit, channels)
     indices = [nm_mapping["Y"].index(c) for c in channels]
     return lambda yn, u, d: sum(yn[:, :, i] for i in indices)
+
+
+def check_power_unit(power_unit, channels: list[str]) -> None:
+    """Refuse a sum of meters in different units, or meters whose names state a unit
+    other than the declared `power_unit`: the library converts nothing silently."""
+    units = {c: parse_column_unit(c) for c in channels}
+    stated = {u for u in units.values() if u is not None}
+    if len(stated) > 1:
+        raise ValueError(f"power_channels sum meters in different units {units}: convert "
+                         "them to one unit in your prep script.")
+    if power_unit is not None and stated and stated != {power_unit}:
+        raise ValueError(f"power_unit is {power_unit!r}, but the power channels' names "
+                         f"say {units}.")
 
 
 def power_channels(hooks, nm_mapping: dict[str, list[str]]) -> list[str]:
@@ -162,24 +177,36 @@ def _term_values(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
             "(`nt docs power_channels`)."
         )
 
-    def series(name: str, data: dict) -> torch.Tensor:
-        """`name` over the scored horizon, [batch, P]."""
+    def series(name: str, data: dict, held: bool, lead: int = 0) -> torch.Tensor:
+        """`name` over the scored horizon, [batch, P + lead]."""
         if name == POWER:
-            return power(*(data[k][:, scored_steps(k, hmax), :]
-                           for k in ("yn", "U", "D")))
-        return scored_series(objective, name, data, hmax, nm_mapping)
+            if lead:
+                raise ValueError(f"a `first_difference` of `{POWER}` has no earlier row.")
+            return power(*power_inputs(data, hmax, objective.version))
+        return scored_series(objective, name, data, hmax, nm_mapping, held, lead)
 
     def term_value(term: LossTerm, data: dict) -> torch.Tensor:
-        h = series(term.column, data)
+        # A band is read at the end of the step, like the output it bounds; any other
+        # D or reference column is held over the step (`windows.scored_steps`).
+        held = term.target is None or objective.roles[term.target] != "Y"
+        # Version 2 differences the first command against the last one applied.
+        lead = int(term.map == "first_difference" and objective.version >= 2)
+        h = series(term.column, data, held, lead)
         if term.target is not None:
-            h = h - series(term.target, data)
+            h = h - series(term.target, data, held, lead)
         h = apply_map(h, term.map)
+        if h.shape[1] == 0:
+            raise ValueError(f"losses[{term.name!r}] is a `first_difference` over one step, "
+                             "which has no difference in objective_version 1: use 2, or "
+                             "a horizon of at least two steps.")
         weight = None
         if term.weight is not None:
-            weight = series(term.weight, data)
-            if term.map == "first_difference":
+            weight = series(term.weight, data, held=True)
+            if term.map == "first_difference" and not lead:
                 weight = weight[:, 1:]
-        return window_power_mean(h, term.norm, weight)
+        if term.signed:
+            h = h * objective.kw_per_unit
+        return window_power_mean(h, term.norm, weight, term.signed)
 
     return objective, keys, term_value
 

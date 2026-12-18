@@ -363,9 +363,11 @@ def _mpc_block(mpc: MPC, cfg, nm_mapping: dict[str, list[str]]) -> dict:
         "control_bounds": [{"column": c, "low": side(cfg.control_bounds[c][0]),
                             "high": side(cfg.control_bounds[c][1])} for c in order],
         "terms": [{"name": t.name, "column": t.column, "target": t.target, "map": t.map,
-                   "norm": t.norm, "weight": t.weight, "gain": t.gain}
+                   "norm": t.norm, "weight": t.weight, "gain": t.gain, "signed": t.signed}
                   for t in objective.terms],
         "power": objective.reads_power,
+        "objective_version": objective.version,
+        "kw_per_unit": objective.kw_per_unit,
     }
 
 

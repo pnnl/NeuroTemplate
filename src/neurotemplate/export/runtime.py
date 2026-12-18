@@ -419,6 +419,15 @@ class _Planner:
         self.rtol, self.patience, self.max_iters = m["rtol"], m["patience"], m["max_iters"]
         self.umin, self.umax = torch.tensor(m["umin"]), torch.tensor(m["umax"])
         self.bounds, self.terms = m["control_bounds"], m["terms"]
+        # Packages exported before versioning planned on version 1's timing.
+        self.version, self.kw_per_unit = m.get("objective_version", 1), m.get("kw_per_unit")
+        differences = any(t["map"] == "first_difference" for t in self.terms)
+        if differences and self.version >= 2 and self.hmax < 2:
+            raise ValueError("a version-2 first_difference needs the last applied command: "
+                             "hmax must be at least 2.")
+        if differences and self.version == 1 and self.horizon < 2:
+            raise ValueError("a version-1 first_difference over a one-step horizon has no "
+                             "difference to score.")
         model_dir = policy_dir.parent / "model"
         model = _load_spec(model_dir / "model.json")
         if model["graph_format"] != "torch":
@@ -522,40 +531,54 @@ class _Planner:
         return torch.stack(outputs, dim=1)
 
     def _objective(self, share, y, applied, d, r):
-        """The run's objective per window, [batch]."""
+        """The run's objective per window, [batch], timed as training times it
+        (`control.windows.scored_steps`): outputs at each step's end; commands and, in
+        version 2, held signals from its start; bands at the end, like their target."""
+        torch, hmax, horizon = self.torch, self.hmax, self.horizon
         u = self._commands(share, r)
-        ahead = slice(self.hmax, self.hmax + self.horizon)
-        series = {"y": self._rollout(u, y, applied, d), "u": u, "d": d[:, ahead],
-                  "r": None if r is None else r[:, ahead]}
+        outputs = self._rollout(u, y, applied, d)
+        held_start = hmax - 1 if self.version >= 2 else hmax
 
-        def named(name):
+        def named(name, held, lead=0):
             if name == "power":
-                return self.power(y=series["y"], u=u, d=series["d"])
+                return self.power(y=outputs, u=u, d=d[:, held_start:held_start + horizon])
             role, i = self.where[name]
-            return series[role][..., i]
+            if role == "y":     # lead: the last measured output
+                x = outputs[..., i]
+                return torch.cat([y[:, hmax - 1:hmax, i], x], 1) if lead else x
+            if role == "u":     # lead: the last command applied
+                return torch.cat([applied[:, -1:, i], u[..., i]], 1) if lead else u[..., i]
+            start = (held_start if held else hmax) - lead
+            return (d if role == "d" else r)[:, start:start + lead + horizon, i]
 
         total = 0.0
         for term in self.terms:
-            h = named(term["column"])
+            band = term["target"] is not None and self.where.get(term["target"], ("",))[0] == "y"
+            lead = int(term["map"] == "first_difference" and self.version >= 2)
+            h = named(term["column"], not band, lead)
             if term["target"] is not None:
-                h = h - named(term["target"])
+                h = h - named(term["target"], not band, lead)
             if term["map"] == "relu":
-                h = self.torch.relu(h)
+                h = torch.relu(h)
             elif term["map"] == "nrelu":
-                h = self.torch.relu(-h)
+                h = torch.relu(-h)
             elif term["map"] == "first_difference":
                 h = h[:, 1:] - h[:, :-1]
-            weight = None if term["weight"] is None else named(term["weight"])
-            if weight is not None and term["map"] == "first_difference":
+            weight = None if term["weight"] is None else named(term["weight"], True)
+            if weight is not None and term["map"] == "first_difference" and not lead:
                 weight = weight[:, 1:]
-            total = total + term["gain"] * _power_mean(self.torch, h, term["norm"], weight)
+            signed = term.get("signed", False)
+            if signed:
+                h = h * self.kw_per_unit
+            total = total + term["gain"] * _power_mean(torch, h, term["norm"], weight, signed)
         return total
 
 
-def _power_mean(torch, h, q: float, weight):
+def _power_mean(torch, h, q: float, weight, signed: bool = False):
     """Per window `(mean_t w·|h|^q)^(1/q)`, [batch]: the training
-    objective's reduction (`control.losses.window_power_mean`)."""
-    a = h.abs() if q == 1 else h.abs() ** q
+    objective's reduction (`control.losses.window_power_mean`); `signed` keeps
+    h's sign (q = 1)."""
+    a = h if signed else h.abs() if q == 1 else h.abs() ** q
     if weight is not None:
         a = a * weight
     per_window = a.mean(dim=1)

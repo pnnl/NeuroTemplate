@@ -41,6 +41,7 @@ from neurotemplate.control.policy import control_box
 from neurotemplate.control.windows import (
     build_window_dict_multi,
     horizons,
+    power_inputs,
     scored_series,
     scored_steps,
 )
@@ -60,6 +61,7 @@ class ControlResults:
     response: list[JumpResponse]       # reaction to band jumps
     energy: Optional[EnergyMetrics]    # None if power_metric not implemented
     eval_time_s: float
+    objective_version: int = 2         # the timing rule the scores were taken under
 
 
 # ── Train (policy only) ──────────────────────────────────────────
@@ -202,7 +204,8 @@ def score_rollout(
     device = sysid_cfg.device
 
     y_ctrl, lower, upper = band_trajectories(objective, out, hmax, nm_mapping)
-    step_hours = hours_per_step(out["t"][:, scored_steps("t", hmax), :])
+    # The whole window's clock, so a one-step horizon still has two rows to read dt from.
+    step_hours = hours_per_step(out["t"])
     comfort = comfort_metrics(y_ctrl, lower, upper, regulated, step_hours)
     # Two pooled headline numbers across all regulated channels. The rate is
     # what an operator asks about; the exceedance is what to tune on, because a
@@ -227,20 +230,16 @@ def score_rollout(
     energy = None
     power_signal = power_term(cfg, nm_mapping)
     if power_signal is not None:
-        power = power_signal(
-            out["yn"][:, scored_steps("yn", hmax), :],
-            out["U"][:, scored_steps("U", hmax), :],
-            out["D"][:, scored_steps("D", hmax), :],
-        )
-        # Each weight a power term carries (a tariff, a carbon series) rides
-        # through the rollout untouched, so it is co-indexed with the power it
-        # prices.
+        power = power_signal(*power_inputs(out, hmax, objective.version))
+        # Each weight a power term carries (a tariff, a carbon series), held over
+        # the step it prices, as the objective reads it.
         weights = {
-            term.weight: scored_series(objective, term.weight, out, hmax, nm_mapping)
+            term.weight: scored_series(objective, term.weight, out, hmax, nm_mapping,
+                                       held=True)
             for term in objective.terms
             if term.column == POWER and term.weight is not None
         }
-        energy = energy_metrics(power, step_hours, weights)
+        energy = energy_metrics(power, step_hours, weights, objective.kw_per_unit)
 
     return ControlResults(
         comfort_violation_rate=violation_rate,
@@ -251,6 +250,7 @@ def score_rollout(
         response=response,
         energy=energy,
         eval_time_s=eval_time_s,
+        objective_version=objective.version,
     )
 
 
@@ -274,6 +274,7 @@ def _flat_control_metrics(results: ControlResults) -> dict:
         f"{prefix}_violation_rate": results.comfort_violation_rate,
         f"{prefix}_mean_exceedance": results.comfort_mean_exceedance,
         f"{prefix}_mean_abs_du": results.mean_abs_du,
+        f"{prefix}_objective_version": results.objective_version,
     }
     for m in results.comfort:
         safe = metric_key(m.name)
@@ -296,8 +297,12 @@ def _flat_control_metrics(results: ControlResults) -> dict:
         flat[f"{prefix}_total_energy"] = results.energy.total_energy
         flat[f"{prefix}_peak_power"] = results.energy.peak_power
         flat[f"{prefix}_mean_window_peak"] = results.energy.mean_window_peak
+        flat[f"{prefix}_min_power"] = results.energy.min_power
+        flat[f"{prefix}_frac_negative_power"] = results.energy.frac_negative
         for name, value in results.energy.weighted_energy.items():
             flat[f"{prefix}_{metric_key(name)}_weighted_energy"] = value
+        for name, value in results.energy.bill.items():
+            flat[f"{prefix}_{metric_key(name)}_bill"] = value
     return flat
 
 
@@ -306,6 +311,7 @@ def _control_metrics_dict(results: ControlResults) -> dict:
         "violation_rate": results.comfort_violation_rate,
         "mean_exceedance": results.comfort_mean_exceedance,
         "mean_abs_du": results.mean_abs_du,
+        "objective_version": results.objective_version,
         "comfort": comfort_to_dict(results.comfort),
         "actuation": actuation_to_dict(results.actuation),
         "response": response_to_dict(results.response),
@@ -354,21 +360,30 @@ def plot_closed_loop(
     # row. Both come from the use case — the library has no opinion about
     # which columns are interesting.
     d_cols, y_cols = nm_mapping["D"], nm_mapping["Y"]
+    # Step k is drawn as the transition it scores: the outputs and meters at its
+    # end, the commands and held signals (version 2) from its start.
+    held = objective.version >= 2
     context = {
-        name: out["D"][:, scored_steps("D", hmax), d_cols.index(name)].cpu()
+        name: out["D"][:, scored_steps("D", hmax, held), d_cols.index(name)].cpu()
         for name in getattr(hooks, "plot_context_channels", lambda nm: [])(nm_mapping)
     }
+    # Raw meters, an export below zero, beside the aggregate the objective prices.
     power = {
-        name: out["yn"][:, scored_steps("yn", hmax), y_cols.index(name)].clamp_min(0.0).cpu()
+        name: out["yn"][:, scored_steps("yn", hmax), y_cols.index(name)].cpu()
         for name in power_channels(hooks, nm_mapping)
     }
+    power_signal = power_term(cfg, nm_mapping)
+    if power and power_signal is not None:
+        how = "power_metric" if hasattr(hooks, "power_metric") else "sum of power_channels"
+        power[f"power ({how})"] = power_signal(
+            *power_inputs(out, hmax, objective.version)).detach().cpu()
 
     # Reference columns that are not a band edge — a tariff, a cap — on their
     # own axis. A price trace next to the power trace is how load shifting
     # reads at a glance, and how a precool that never happened becomes obvious.
     edges = {name for b in objective.bands for name in (b.lower, b.upper)}
     traces = {
-        name: scored_series(objective, name, out, hmax, nm_mapping).cpu()
+        name: scored_series(objective, name, out, hmax, nm_mapping, held=True).cpu()
         for name in objective.r_columns if name not in edges
     }
 

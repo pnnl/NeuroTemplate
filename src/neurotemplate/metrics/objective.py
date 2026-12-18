@@ -26,7 +26,7 @@ from typing import Optional
 import torch
 
 from neurotemplate.control.losses import POWER, Objective
-from neurotemplate.control.windows import scored_steps
+from neurotemplate.control.windows import power_inputs
 from neurotemplate._typing import beartype
 
 
@@ -109,7 +109,8 @@ def objective_balance(loss, out: dict) -> ObjectiveBalance:
 
 
 @beartype
-def power_gradient(term_fn, out: dict, hmax: int) -> tuple[torch.Tensor, torch.Tensor]:
+def power_gradient(term_fn, out: dict, hmax: int,
+                   version: int = 2) -> tuple[torch.Tensor, torch.Tensor]:
     """(power, |∂power/∂yn| summed over channels) over the scored horizon.
 
     Both are [batch, time]. The gradient is taken w.r.t. a fresh leaf copy of
@@ -119,10 +120,9 @@ def power_gradient(term_fn, out: dict, hmax: int) -> tuple[torch.Tensor, torch.T
     A term that does not read `yn` at all gets an all-zero gradient.
     """
     with torch.enable_grad():
-        yn = (out["yn"][:, scored_steps("yn", hmax), :]
-              .detach().clone().requires_grad_(True))
-        power = term_fn(yn, out["U"][:, scored_steps("U", hmax), :],
-                        out["D"][:, scored_steps("D", hmax), :])
+        yn, u, d = power_inputs(out, hmax, version)
+        yn = yn.detach().clone().requires_grad_(True)
+        power = term_fn(yn, u, d)
         if not power.requires_grad:
             return power.detach(), torch.zeros_like(power)
         grad, = torch.autograd.grad(power.sum(), yn, allow_unused=True)
@@ -132,7 +132,7 @@ def power_gradient(term_fn, out: dict, hmax: int) -> tuple[torch.Tensor, torch.T
 
 
 @beartype
-def power_diagnostics(term_fn, out: dict, hmax: int) -> PowerDiagnostics:
+def power_diagnostics(term_fn, out: dict, hmax: int, version: int = 2) -> PowerDiagnostics:
     """How often the power signal reads zero, and how often that costs a gradient.
 
     A metered `power_metric` ends in `.clamp_min(0.0)`, and wherever the
@@ -154,7 +154,7 @@ def power_diagnostics(term_fn, out: dict, hmax: int) -> PowerDiagnostics:
     head that goes negative, or a hard clamp in a proxy), not a weighting
     problem.
     """
-    power, grad = power_gradient(term_fn, out, hmax)
+    power, grad = power_gradient(term_fn, out, hmax, version)
     is_zero = power == 0
     return PowerDiagnostics(
         frac_zero=float(is_zero.float().mean()),

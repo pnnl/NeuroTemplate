@@ -224,6 +224,8 @@ def _comfort_section(results) -> str:
                     f"{m.frac_below * 100:.1f}% | {m.frac_above * 100:.1f}% | "
                     f"{m.max_violation:.4g} | {m.degree_hours:.4g} |")
     body.append(f"\n- Effort: mean |ΔU| {results.mean_abs_du:.4g} over every command.")
+    body.append(f"- Objective version {results.objective_version} (`nt docs control`, "
+                "\"When each column applies\").")
     e = results.energy
     if e is None:
         body.append("- Energy: n/a (no `power_metric`).")
@@ -233,6 +235,14 @@ def _comfort_section(results) -> str:
                     f"integral is not unit-converted): mean power {e.mean_power:.4g} · per "
                     f"window {e.total_energy:.4g} · peak {e.peak_power:.4g} · mean window "
                     f"peak {e.mean_window_peak:.4g}{weighted}")
+        body.append(f"- Power below zero (an export, or an import-only meter predicted "
+                    f"negative): {e.frac_negative * 100:.1f}% of steps, minimum "
+                    f"{e.min_power:.4g}.")
+        if e.bill:
+            bills = " · ".join(f"`{w}` {v:.4g}" for w, v in e.bill.items())
+            body.append(f"- Bill per window, power in kW against each weight per kWh, signed "
+                        f"(an export is a credit): {bills}. The objective's terms are mean "
+                        "rates; this is their integral, reported apart.")
     return _section("Comfort", "\n".join(body))
 
 
