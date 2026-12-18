@@ -569,6 +569,45 @@ def _power_mean(torch, h, q: float, weight):
 # ── reproducing the shipped reference ────────────────────────────
 
 
+def max_differences(name: str, expected, actual, labels: list[str],
+                    row: str = "step") -> np.ndarray:
+    """Each column's largest |actual - expected| over two `[rows, len(labels)]`
+    arrays, after refusing what cannot be compared: another shape (one that
+    would broadcast included), or a non-finite value or difference, named by
+    its row and column."""
+    expected = np.asarray(expected, dtype=np.float64)
+    actual = np.asarray(actual, dtype=np.float64)
+    shape = (len(expected), len(labels))
+    if expected.shape != shape or actual.shape != shape:
+        raise ValueError(f"{name}: cannot compare {actual.shape} with the expected "
+                         f"{expected.shape}: both must be [{row}s, {len(labels)}].")
+    with np.errstate(over="ignore", invalid="ignore"):   # refused just below
+        difference = np.abs(actual - expected)
+    for what, values in (("expected", expected), ("got", actual),
+                         ("difference", difference)):
+        bad = np.argwhere(~np.isfinite(values))
+        if len(bad):
+            i, j = bad[0]
+            raise ValueError(f"{name}: {what} is {values[i, j]} at {row} {i}, "
+                             f"{labels[j]} ({len(bad)} non-finite value(s)).")
+    return difference.max(axis=0, initial=0.0)
+
+
+def check_scales(name: str, scales: Mapping[str, float]) -> None:
+    """Refuse a normalisation scale or tolerance that is not positive and finite."""
+    bad = {c: s for c, s in scales.items() if not (np.isfinite(s) and s > 0)}
+    if bad:
+        raise ValueError(f"{name} must be positive and finite; got {bad}.")
+
+
+def state_labels(width: int) -> list[str]:
+    return [f"state[{i}]" for i in range(width)]
+
+
+#: The model graphs a rollout runs, for naming where a comparison failed.
+MODEL_GRAPHS = "model (warm_start graph at step 0, step graph after)"
+
+
 def read_csv(path: str | Path) -> tuple[list[str], dict[str, np.ndarray]]:
     """A CSV whose first column is an index -> (index, {column: float64 array})."""
     with open(path, newline="", encoding="utf-8") as f:
@@ -586,6 +625,16 @@ def window_columns(name: str, entry: Mapping) -> list[str]:
     validate.c reads them in this order."""
     return [f"{name}[{t}].{column}"
             for t in range(entry["steps"]) for column in entry["columns"]]
+
+
+def table_columns(table: Mapping[str, np.ndarray], columns: list[str],
+                  path: Path) -> np.ndarray:
+    """`[rows, len(columns)]` from a `read_csv` table, refusing a missing column."""
+    missing = [c for c in columns if c not in table]
+    if missing:
+        raise ValueError(f"{path} is missing column(s) {missing}.")
+    rows = len(next(iter(table.values()))) if table else 0
+    return np.array([table[c] for c in columns]).reshape(len(columns), rows).T
 
 
 def read_windows(path: str | Path, inputs: Mapping[str, Mapping]) -> dict[str, np.ndarray]:
@@ -660,20 +709,23 @@ def check_reference(root: str | Path = ".") -> list[ReferenceCheck]:
 
 def _check_model(model_dir: Path) -> ReferenceCheck:
     model = Model(model_dir)
-    reference = json.loads((model_dir / "reference" / "REFERENCE.json").read_text(encoding="utf-8"))
-    _, frame = read_csv(model_dir / "reference" / "example_input.csv")
-    _, expected = read_csv(model_dir / "reference" / "expected_output.csv")
-    steps = len(next(iter(expected.values())))
-    outputs, hidden = model.rollout(frame, steps)
+    reference_dir = model_dir / "reference"
+    reference = json.loads((reference_dir / "REFERENCE.json").read_text(encoding="utf-8"))
+    tolerance = reference["tolerance"]
+    check_scales("model/reference tolerance", {**tolerance["y"], "state": tolerance["state"]})
+    _, frame = read_csv(reference_dir / "example_input.csv")
+    _, table = read_csv(reference_dir / "expected_output.csv")
+    expected = table_columns(table, model.y_columns, reference_dir / "expected_output.csv")
+    outputs, hidden = model.rollout(frame, len(expected))
 
-    error = {c: float(np.abs(outputs[:, i] - expected[c]).max())
-             for i, c in enumerate(model.y_columns)}
+    worst = max_differences(f"{MODEL_GRAPHS} outputs", expected, outputs, model.y_columns)
+    error = dict(zip(model.y_columns, map(float, worst)))
     state_error = 0.0
     if model.state_width:
-        _, expected_state = read_csv(model_dir / "reference" / "expected_state.csv")
-        target = np.stack(list(expected_state.values()), axis=1)
-        state_error = float(np.abs(hidden - target).max())
-    tolerance = reference["tolerance"]
+        _, expected_state = read_csv(reference_dir / "expected_state.csv")
+        target = np.array(list(expected_state.values())).T
+        state_error = float(max_differences(f"{MODEL_GRAPHS} state", target, hidden,
+                                            state_labels(model.state_width)).max())
     return ReferenceCheck("model", error, tolerance["y"], state_error, tolerance["state"])
 
 
@@ -682,11 +734,14 @@ def _check_policy(policy_dir: Path) -> ReferenceCheck:
     policy = Policy(policy_dir)
     actions = policy.act_batch(read_windows(policy_dir / "reference" / "inputs.csv",
                                             policy.inputs))
-    _, expected = read_csv(policy_dir / "reference" / "expected_actions.csv")
-    differences = np.stack([np.abs(actions[:, i] - expected[c])
-                            for i, c in enumerate(policy.u_columns)], axis=1)
-    error = {c: float(differences[:, i].max()) for i, c in enumerate(policy.u_columns)}
     tolerance = reference["tolerance"]
+    check_scales("policy/reference tolerance", tolerance["u"])
+    path = policy_dir / "reference" / "expected_actions.csv"
+    _, table = read_csv(path)
+    expected = table_columns(table, policy.u_columns, path)
+    worst = max_differences("policy commands", expected, actions, policy.u_columns, "window")
+    error = dict(zip(policy.u_columns, map(float, worst)))
+    differences = np.abs(actions - expected)
     if "share" not in tolerance:
         return ReferenceCheck("policy", error, tolerance["u"])
     within = (differences <= np.array([tolerance["u"][c] for c in policy.u_columns])).all(1)

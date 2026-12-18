@@ -129,6 +129,12 @@ which carried the exporting machine's file paths.
   95% of windows to plan the trained command, and `validate` the same of
   the fixture. An export that is wrong disagrees on most of them.
 
+Before any of these comparisons, the export and `validate` refuse what
+cannot be compared: a NaN or infinity in either side, outputs or hidden
+states of another shape or channel count, and a normalisation scale or
+tolerance that is not positive and finite. The refusal names the graph,
+the step or window, and the column or state index.
+
 The shipped `reference/` fixtures come from the trained torch model, not
 from the exported graphs. So `validate`, on the recipient's machine, checks
 the whole chain: trained model, export, runtime and platform. The fixture
