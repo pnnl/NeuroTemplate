@@ -30,11 +30,11 @@ def gap_report(run_id: str, run_dir=None, sysid_run_dir=None, starts: int = 4) -
     set_threads(cfg.threads)
     set_seeds(cfg.seed)
     _, _, test_dfs = load_control_splits(cfg, nm_mapping)
-    results, out = evaluate_closed_loop(cfg, sysid_cfg, cl_system, test_dfs, nm_mapping,
-                                        norm_stats)
+    _, out = evaluate_closed_loop(cfg, sysid_cfg, cl_system, test_dfs, nm_mapping,
+                                  norm_stats)
     plan = plan_on_surrogate(cfg, sysid_cfg, cl_system, policy_node, test_dfs, out,
                              nm_mapping, norm_stats, starts=starts)
-    return plan, render_gap_report(plan, results, run_id)
+    return plan, render_gap_report(plan, run_id)
 
 
 def main() -> None:

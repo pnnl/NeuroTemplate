@@ -44,7 +44,7 @@ import torch
 from neurotemplate.export import dynamics as export_dynamics
 from neurotemplate.export.graphs import Step
 from neurotemplate.export.dynamics import export_model
-from neurotemplate.export.runtime import Model, check_reference
+from neurotemplate.export.runtime import Model, Policy, check_reference
 from neurotemplate.export.state import probe_state_slots
 from neurotemplate.export.trace import export_graph
 from neurotemplate.export.verify import Rollout
@@ -276,7 +276,9 @@ def _priced(d_future: int, **overrides):
     # tariff it previews.
     (_priced(1, control_bounds={"Zone Cooling Setpoint [°C]": ["Comfort Low [°C]",
                                                                "Comfort High [°C]"]}), "onnx"),
-], ids=["plain, torch", "per-step bounds, priced, onnx"])
+    # Two equal numbers: a zero-width box, the command fixed.
+    ({"control_bounds": {"Zone Cooling Setpoint [°C]": [24.0, 24.0]}}, "torch"),
+], ids=["plain, torch", "per-step bounds, priced, onnx", "fixed equal bounds, torch"])
 def test_trained_policy_exports_as_the_trained_policy(tmp_path, overrides, graph_format):
     from control_fixtures import full_setup
     from neurotemplate.control.closed_loop import build_closed_loop
@@ -316,6 +318,68 @@ def test_trained_policy_exports_as_the_trained_policy(tmp_path, overrides, graph
         wrapped = policy_graph(policy.callable, inputs)(*physical)
         direct = policy.callable(*flat.values())
     assert torch.allclose(wrapped, direct, atol=1e-4)
+    if spec.get("control_bounds"):          # a bound read per step
+        _assert_a_crossed_band_is_refused(result.out_dir / "policy")
+
+
+@needs_c
+def test_c_policy_checks_scheduled_bounds_before_writing_commands(tmp_path):
+    import ctypes
+
+    from control_fixtures import HIGH, LOW, SETPT, full_setup
+    from neurotemplate.control.closed_loop import build_closed_loop
+    from neurotemplate.control.policy import build_policy
+    from neurotemplate.export.ccode import library_name
+    from neurotemplate.export.policy import export_policy
+    from neurotemplate.export.runtime import read_windows
+
+    s = full_setup(**_priced(1, control_bounds={SETPT: [LOW, HIGH]}))
+    cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
+    node = build_policy(cfg, sysid_cfg, nm, ns)
+    package = tmp_path / "pkg"
+    export_policy(policy_node=node, cl_system=build_closed_loop(s["dyn_node"], node, cfg, sysid_cfg),
+                  cfg=cfg, sysid_cfg=sysid_cfg, nm_mapping=nm, norm_stats=ns,
+                  test_dfs=[s["frame"]], run_id="0" * 32, out_dir=package, graph_format="c")
+    make(package)
+    subprocess.run(["./validate"], cwd=package, check=True, capture_output=True)
+    subprocess.run(["./example"], cwd=package, check=True, capture_output=True)
+    _assert_a_crossed_band_is_refused(package / "policy")
+
+    # Call the public C entry point directly, bypassing Python's bounds check.
+    policy = Policy(package / "policy")
+    windows = read_windows(package / "policy/reference/inputs.csv", policy.inputs)
+    inputs = {k: np.ascontiguousarray(windows[k][0], dtype=np.float32) for k in policy.inputs}
+    r = policy.inputs["r"]
+    row = inputs["r"][r["current_row"]]
+    low, high = r["columns"].index(LOW), r["columns"].index(HIGH)
+    act = ctypes.CDLL(str(package / library_name())).nt_policy_act
+    act.argtypes = [np.ctypeslib.ndpointer(dtype=np.float32, flags="C_CONTIGUOUS")] * (len(inputs) + 1)
+    act.restype = ctypes.c_int
+    u = np.empty(1, dtype=np.float32)
+    for floor, ceiling in [(21, 23), (18, 20), (24, 24)]:
+        row[low], row[high] = floor, ceiling
+        assert act(*inputs.values(), u) == 0
+        assert floor <= u[0] <= ceiling
+
+    row[low], row[high] = 26, 25
+    u.fill(-123)
+    assert act(*inputs.values(), u) == 1
+    assert u[0] == -123
+
+
+def _assert_a_crossed_band_is_refused(policy_dir):
+    """The package refuses a step whose band floor sits above its ceiling, naming the
+    window, rather than issuing a command outside one side."""
+    from control_fixtures import HIGH, LOW
+    from neurotemplate.export.runtime import read_windows
+
+    policy = Policy(policy_dir)
+    windows = read_windows(policy_dir / "reference" / "inputs.csv", policy.inputs)
+    r = policy.inputs["r"]
+    low, high = r["columns"].index(LOW), r["columns"].index(HIGH)
+    windows["r"][1:2, :, low] = windows["r"][1:2, :, high] + 1.0
+    with pytest.raises(ValueError, match=r"cross in .* at \(window.*\) \(1"):
+        policy.act_batch(windows)
 
 
 @pytest.mark.parametrize("graph_format, reads_d", [
@@ -404,7 +468,7 @@ def test_an_mpc_run_exports_a_planner_beside_its_surrogate(tmp_path):
     """`policy: mpc` ships no policy graph: the package plans through its own
     model/, in torch, and reproduces the trained planner's commands."""
     from control_fixtures import (
-        HIGH, LOW, TARIFF, full_setup, make_nm_mapping, make_tracking_plant,
+        HIGH, LOW, SETPT, TARIFF, full_setup, make_nm_mapping, make_tracking_plant,
     )
     from neurotemplate.control.closed_loop import build_closed_loop
     from neurotemplate.control.controller import build_controller
@@ -412,7 +476,7 @@ def test_an_mpc_run_exports_a_planner_beside_its_surrogate(tmp_path):
 
     future = {c: 4 for c in (TARIFF, LOW, HIGH, *make_nm_mapping()["D"])}
     s = full_setup(**{**_priced(0), "future": future}, policy="mpc", horizon="20m",
-                   solver={"max_iters": 5})
+                   solver={"max_iters": 5}, control_bounds={SETPT: [LOW, HIGH]})
     cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
     dyn_sys, plant = make_tracking_plant(sysid_cfg, nm)
     with pytest.raises(FileNotFoundError, match="torch format first"):
@@ -437,6 +501,26 @@ def test_an_mpc_run_exports_a_planner_beside_its_surrogate(tmp_path):
     spec = json.loads((result.out_dir / "policy" / "policy.json").read_text())
     assert spec["mpc"]["horizon"] == 4 and spec["mpc"]["power"]
     assert not (result.out_dir / "policy" / "policy.pt2").exists()
+    _assert_a_crossed_band_is_refused(result.out_dir / "policy")
+
+    # A window whose objective is NaN at every Adam step gets no command; its
+    # batch-mates plan as they would alone, and `act` refuses rather than issue one.
+    from neurotemplate.export.runtime import read_windows
+    policy = Policy(result.out_dir / "policy")
+    windows = read_windows(result.out_dir / "policy" / "reference" / "inputs.csv",
+                           policy.inputs)
+    windows = {name: x[:2] for name, x in windows.items()}
+    clean = policy.act_batch(windows)
+    objective = policy._planner._objective
+    policy._planner._objective = lambda share, *args: torch.where(
+        torch.arange(len(share)) == 1, torch.nan, objective(share, *args))
+    poisoned = policy.act_batch(windows)
+    assert np.isnan(poisoned[1]).all() and np.array_equal(poisoned[0], clean[0])
+    assert policy.status[1] == "failed" and policy.status[0] != "failed"
+    single = {name: x[1] for name, x in windows.items()}
+    policy._planner._objective = lambda share, *args: objective(share, *args) * torch.nan
+    with pytest.raises(RuntimeError, match="MPC plan never scored a finite objective"):
+        policy.act(**single)
 
     path = result.out_dir / "policy" / "reference" / "REFERENCE.json"
     reference = json.loads(path.read_text())

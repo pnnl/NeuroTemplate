@@ -71,6 +71,24 @@ class State:
     hidden: Optional[np.ndarray]  # [1, state_width], None when cold
 
 
+def _limits(entry: dict, side, where: str):
+    """(low, high) of one `control_bounds` entry, `side(spec)` reading each side's
+    values; a crossing raises `ValueError`, naming the first window (and step).
+    Works on numpy arrays and torch tensors alike."""
+    low, high = side(entry["low"]), side(entry["high"])
+    crossed = np.asarray(low > high)
+    if crossed.any():
+        first = tuple(int(i) for i in np.argwhere(crossed)[0])
+        values = [np.broadcast_to(np.asarray(getattr(x, "detach", lambda: x)(), dtype=float),
+                                  crossed.shape)[first] for x in (low, high)]
+        raise ValueError(
+            f"control_bounds for {entry['column']!r} cross in {where} at "
+            f"(window{', step' if len(first) > 1 else ''}) {first}: low {entry['low']} = "
+            f"{values[0]:.6g} > high {entry['high']} = {values[1]:.6g}. No command meets "
+            "both; none is returned.")
+    return low, high
+
+
 def _load_spec(path: Path) -> dict:
     spec = json.loads(Path(path).read_text(encoding="utf-8"))
     if spec["format"] != FORMAT:
@@ -340,6 +358,9 @@ class Policy:
         else:
             self._graph = _graph(policy_dir, "policy", self.spec)
         self._previous = None   # MPC's last plan, between `act` calls
+        # MPC only: each window's solve status and `diverged` from the last call.
+        self.status: list[str] = []
+        self.diverged: list[bool] = []
 
     def act(self, y, u_history=None, d=None, r=None,
             time_s: Optional[float] = None) -> dict[str, float]:
@@ -348,28 +369,55 @@ class Policy:
         Each argument is `[steps, n]` for that input (see `self.inputs`);
         only the inputs `self.inputs` names are read. `time_s`, for an MPC policy
         only, is the step's deadline: planning stops once that many seconds
-        have passed, if it has not converged first.
+        have passed, if it has not converged first. An MPC plan that never scored
+        finitely raises `RuntimeError`; `self.status` and `self.diverged` describe the solve.
         """
         windows = {"y": y, "u_history": u_history, "d": d, "r": r}
         feed = self._feed({name: None if windows[name] is None
                            else np.asarray(windows[name])[None] for name in self.inputs})
         if "mpc" in self.spec:
-            u, self._previous = self._planner.plan(feed, self._previous, time_s)
+            u, self._previous, self.status, self.diverged = self._planner.plan(
+                feed, self._previous, time_s)
+            if self.status[0] == "failed":
+                raise RuntimeError("the MPC plan never scored a finite objective "
+                                   "(NaN or infinite at every Adam step): no command.")
         elif time_s is not None:
             raise ValueError("time_s is an MPC policy's planning deadline; this "
                              "policy is one graph call and does not plan.")
         else:
-            u = self._graph(feed)[0]
+            u = self._run(feed)
         return {c: float(v) for c, v in zip(self.u_columns, u[0])}
 
     def act_batch(self, windows: Mapping[str, np.ndarray]) -> np.ndarray:
         """Commands for a batch of windows, `{input: [batch, steps, n]}` ->
         `[batch, n_u]`. For scoring many scenarios at once. An MPC policy
-        plans each from scratch here; `act` starts from its last plan."""
+        plans each from scratch here; `act` starts from its last plan. A window
+        whose plan failed is NaN, its `self.status` entry "failed"."""
         feed = self._feed(windows)
         if "mpc" in self.spec:
-            return self._planner.plan(feed, None)[0]
-        return self._graph(feed)[0]
+            u, _, self.status, self.diverged = self._planner.plan(feed, None)
+            return u
+        return self._run(feed)
+
+    def _run(self, feed: dict[str, np.ndarray]) -> np.ndarray:
+        """The graph's commands, once each is checked against the limits in force at
+        this step (`control_bounds`, absent from packages exported before the check)."""
+        u = self._graph(feed)[0]
+        columns = list(u.T)
+        u_index = {c: i for i, c in enumerate(self.u_columns)}
+
+        def side(spec):
+            if "value" in spec:
+                return spec["value"]
+            if spec["column"] in u_index:
+                return columns[u_index[spec["column"]]] + spec["offset"]
+            r = self.inputs["r"]
+            return feed["r"][:, r["current_row"], r["columns"].index(spec["column"])] \
+                + spec["offset"]
+
+        for entry in self.spec.get("control_bounds", []):
+            _limits(entry, side, "the policy's commands")
+        return u
 
     def reset(self) -> None:
         """Forget MPC's last plan, as at the start of a new episode."""
@@ -409,6 +457,11 @@ class _Planner:
     the best plan it saw; the solve ends when every window has stopped, at
     `max_iters` steps, or at a deadline the caller passes. The first step's
     command is the action.
+
+    Only a finite objective scores a plan. A window that never scored finitely has
+    "failed" and its command is NaN, never the unscored start; the others are
+    "patience", "max_iters" or "deadline". `diverged` marks a window that kept an
+    earlier finite plan after its objective went nonfinite.
     """
 
     def __init__(self, policy_dir: Path, spec: dict):
@@ -435,7 +488,8 @@ class _Planner:
         self.where = {c: (role, i) for role, cs in columns.items() for i, c in enumerate(cs)}
 
     def plan(self, feed: dict[str, np.ndarray], previous, time_s: Optional[float] = None):
-        """(first commands [batch, nu], the plan to start the next step from).
+        """(first commands [batch, nu], NaN where a window failed; the plan to start the
+        next step from; each window's status; each window's `diverged`).
         `time_s` stops the solve once that many seconds have passed."""
         torch = self.torch
         deadline = None if time_s is None else time.perf_counter() + time_s
@@ -455,22 +509,25 @@ class _Planner:
         best_share = share.detach().clone()
         wait = torch.zeros(n, dtype=torch.long)
         stopped = torch.zeros(n, dtype=torch.bool)
-        steps = 0
+        finite = torch.ones(n, dtype=torch.bool)
+        steps, ended = 0, "max_iters"
         while True:          # the library's `control.solver.solve`, step for step
             values = self._objective(share, y, applied, d, r)
             with torch.no_grad():
                 v = values.detach()
-                better = ~stopped & (v < best)
+                finite = torch.where(stopped, finite, torch.isfinite(v))
+                better = ~stopped & finite & (v < best)
                 best = torch.where(better, v, best)
                 best_share[better] = share[better]
-                improved = ~stopped & (torch.isinf(reference)
-                                       | (v < reference - self.rtol * reference.abs()))
+                improved = ~stopped & finite & (
+                    torch.isinf(reference) | (v < reference - self.rtol * reference.abs()))
                 reference = torch.where(improved, v, reference)
                 wait = torch.where(improved, torch.zeros_like(wait), wait + 1)
                 stopped |= wait >= self.patience
             if stopped.all() or steps == self.max_iters:
                 break
             if deadline is not None and time.perf_counter() >= deadline:
+                ended = "deadline"
                 break
             optimizer.zero_grad()
             # Summed over windows: each is its own problem (control.solver).
@@ -480,9 +537,12 @@ class _Planner:
             with torch.no_grad():
                 share.clamp_(0, 1)
                 share[stopped] = best_share[stopped]
+        failed = ~torch.isfinite(best)
+        status = ["failed" if bad else "patience" if halted else ended
+                  for bad, halted in zip(failed.tolist(), stopped.tolist())]
         with torch.no_grad():
-            u = self._commands(best_share, r)
-        return u[:, 0].numpy(), best_share
+            u = self._commands(best_share, r)[:, 0].masked_fill(failed[:, None], torch.nan)
+        return u.numpy(), best_share, status, (~finite & ~failed).tolist()
 
     def _commands(self, share, r):
         """The plan's commands, [batch, horizon, nu], inside every bound."""
@@ -490,8 +550,7 @@ class _Planner:
         columns = list(u.unbind(-1))
         for entry in self.bounds:          # in the order the sides read each other
             j = self.where[entry["column"]][1]
-            low = self._side(entry["low"], columns, r)
-            high = self.torch.maximum(self._side(entry["high"], columns, r), low)
+            low, high = _limits(entry, lambda side: self._side(side, columns, r), "the plan")
             share = (columns[j] - self.umin[j]) / (self.umax[j] - self.umin[j])
             columns[j] = low + share * (high - low)
         return self.torch.stack(columns, dim=-1)

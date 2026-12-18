@@ -50,7 +50,7 @@ static void run_model(void)
 #endif
 
 #ifdef NT_HAVE_POLICY
-static void run_policy(void)
+static int run_policy(void)
 {
     float y[NT_POLICY_Y_STEPS][NT_POLICY_Y_N];
 #if NT_POLICY_HAS_D
@@ -82,20 +82,25 @@ static void run_policy(void)
 
     start = seconds();
     for (int k = 0; k < STEPS; k++) {
-        nt_policy_act(y,
+        int status = nt_policy_act(y,
 #if NT_POLICY_HAS_U_HISTORY
-                      u_history,
+                                   u_history,
 #endif
 #if NT_POLICY_HAS_D
-                      d,
+                                   d,
 #endif
 #if NT_POLICY_HAS_R
-                      r,
+                                   r,
 #endif
-                      u);
+                                   u);
+        if (status) {
+            fprintf(stderr, "policy: invalid command %s\n", NT_POLICY_U_COLUMNS[status - 1]);
+            return 1;
+        }
     }
     printf("policy: %d commands, %.2f us per command\n", STEPS, (seconds() - start) / STEPS * 1e6);
     for (int i = 0; i < NT_POLICY_NU; i++) printf("  %s = %.4g\n", NT_POLICY_U_COLUMNS[i], u[i]);
+    return 0;
 }
 #endif
 
@@ -105,7 +110,7 @@ int main(void)
     run_model();
 #endif
 #ifdef NT_HAVE_POLICY
-    run_policy();
+    if (run_policy()) return 1;
 #endif
     return 0;
 }

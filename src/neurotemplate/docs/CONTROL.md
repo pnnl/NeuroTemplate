@@ -198,6 +198,15 @@ Bounds that read other commands are mapped after them, in whatever order
 they are declared; bounds that read each other in a cycle are refused. A column a bound reads must be
 in `policy_window`, so the deployed policy is handed it.
 
+A low above its high leaves no command, and nothing picks a side. A record whose bounds cross whatever
+is commanded is refused before training, naming the split, file, time and both limits. A crossing that
+depends on what is commanded (cooling 2 °C above a heating setpoint that may reach the ceiling) stops
+the rollout or plan with `ValueError`, naming the step, the windows and both limits; the exported
+`Policy` raises `ValueError` the same way, before returning any command. In C, check
+that `nt_policy_act` returned zero before using the commands (see [EXPORT.md](EXPORT.md)).
+Equal sides force the command. The reportcard counts "at a bound" against the limits in force at each step, forced steps
+apart, and commands outside the training record's range separately.
+
 Nothing is rounded to an actuator's resolution; that is the building
 management system's job. Smoothness comes from a `first_difference` row.
 
@@ -216,6 +225,21 @@ it saw. `max_iters` caps it, so a solve always ends, and ends the same way on an
 gives the steps the test windows' solves took and how often one hit the cap; a cap hit means a window was
 still improving. A deadline belongs to deployment: the exported `Policy.act(..., time_s=)` stops planning
 at it.
+
+Only a finite objective scores a plan. A window whose objective is NaN or infinite at every step has
+failed: it issues no command (NaN in the rollout; the reportcard counts these), never its unscored start,
+and its batch-mates plan as they would alone. A window that went nonfinite after a finite plan commands
+that earlier plan, and the reportcard says how often. Exported, `Policy.act` raises `RuntimeError`;
+`Policy.act_batch` returns NaN for a failed window, and `Policy.status` gives each window's
+`patience`, `max_iters`, `deadline` or `failed` (`Policy.diverged` the earlier-plan case).
+
+A missing command or nonfinite comfort outcome makes the pooled violation rate unavailable.
+`nt control gap` compares only windows with finite controller commands, a finite controller
+objective and at least one finite plan. It reports how many windows both rows share and counts
+controller and plan failures separately. If no pairs remain, the comparison stops with an error.
+
+Training stops at a NaN or infinite training loss or gradient before the update, naming the step, with the
+weights from the step before (`RuntimeError`). A nonfinite dev loss, -inf included, is never kept as best.
 
 A trained policy is one forward pass per step and MPC is a solve, so the choice is compute against what
 `nt control gap` says a policy leaves on the table. Both are scored the same way, and both export (MPC with

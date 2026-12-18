@@ -129,6 +129,14 @@ which carried the exporting machine's file paths.
   can send a window's Adam steps down another branch: the export requires
   95% of windows to plan the trained command, and `validate` the same of
   the fixture. An export that is wrong disagrees on most of them.
+- **Scheduled and command-dependent bounds** (`control_bounds`) work in
+  ONNX, Torch and C graph policies. Supply the current schedule in the
+  reference window on every call. If limits cross, the graph marks the
+  command with NaN and Python's `Policy` raises `ValueError`.
+  In C, `nt_policy_act` returns 0 on success. For any nonfinite command
+  it leaves the entire output array unchanged and returns the first
+  invalid command's index plus one. Check the status before using the
+  array. Re-export and recompile callers that used the old void signature.
 
 Before any of these comparisons, the export and `validate` refuse what
 cannot be compared: a NaN or infinity in either side, outputs or hidden

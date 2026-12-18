@@ -52,6 +52,72 @@ def test_fit_runs_its_budget_on_the_schedule_and_keeps_the_best_dev():
     assert optimizer.param_groups[0]["lr"] == pytest.approx(0.1 * schedule(EVALUATIONS)(EVALUATIONS))
 
 
+class Failing(torch.nn.Module):
+    """One weight; the training loss turns bad at `bad_step`, as `kind` says. Records
+    the weight each training step sees, so the last entry is the weight before it."""
+
+    def __init__(self, bad_step: int, kind: str, devs=None):
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.tensor(1.0))
+        self.bad_step, self.kind, self.seen = bad_step, kind, []
+        self.devs = iter(devs or [])
+
+    def forward(self, batch):
+        if not self.training:
+            return {"dev_loss": torch.tensor(next(self.devs, 1.0))}
+        self.seen.append(self.weight.detach().clone())
+        loss = 3.0 * self.weight ** 2
+        if len(self.seen) == self.bad_step:
+            loss = loss * torch.nan if self.kind == "nan" else _InfiniteGradient.apply(loss)
+        return {"train_loss": loss}
+
+
+class _InfiniteGradient(torch.autograd.Function):
+    """Identity forward, infinite gradient back: a finite loss with an infinite gradient."""
+
+    @staticmethod
+    def forward(ctx, x):
+        return x.clone()
+
+    @staticmethod
+    def backward(ctx, grad):
+        return grad * torch.inf
+
+
+def test_a_nan_first_loss_stops_with_the_same_exception():
+    problem = Failing(bad_step=1, kind="nan")
+    with pytest.raises(RuntimeError, match="training loss is nan at step 1"):
+        fit(problem, torch.optim.Adam(problem.parameters()), itertools.repeat({}), [{"x": torch.zeros(1)}],
+            iters=EVALUATIONS, device="cpu", progress=Progress("silent"))
+
+
+@pytest.mark.parametrize("kind, stage", [("nan", "training loss"), ("inf", "gradient norm")])
+def test_a_nonfinite_step_stops_before_the_update(kind, stage):
+    problem = Failing(bad_step=3, kind=kind)
+    optimizer = torch.optim.Adam(problem.parameters(), lr=0.1)
+    with pytest.raises(RuntimeError, match=f"{stage} is .* at step 3.*learning rate"):
+        fit(problem, optimizer, itertools.repeat({}), [{"x": torch.zeros(1)}], iters=EVALUATIONS,
+            device="cpu", progress=Progress("silent"))
+    before, after = problem.seen[-1], problem.weight.detach()
+    assert torch.isfinite(after) and torch.equal(after, before)
+    assert not torch.equal(after, problem.seen[0])    # the two good steps were taken
+
+
+def test_a_negative_infinite_dev_loss_is_never_the_best():
+    devs = [2.0, float("-inf"), 0.5] + [1.0] * (EVALUATIONS - 3)
+    problem = Scripted(devs)
+    fitted = fit(problem, torch.optim.Adam(problem.parameters(), lr=0.1),
+                 itertools.repeat({}), [{"x": torch.zeros(1)}], iters=EVALUATIONS, device="cpu",
+                 progress=Progress("silent"))
+    assert fitted.best_dev == 0.5
+
+    progress = Progress("silent")
+    progress.start(9)
+    progress.update(1, 1.0, float("-inf"))
+    with pytest.raises(RuntimeError, match="No finite dev loss"):
+        progress.finish()
+
+
 class TwoCheckpoints(torch.nn.Module):
     """Scores each dev window from the batch: `a` at the first evaluation, `b` at the second."""
 

@@ -13,6 +13,9 @@ A fixed budget of `iters` steps, as in the amortized-weights paper's protocol:
   - **Dev.** `EVALUATIONS` times, evenly spaced and at the last step, the dev set is
     scored and the best weights so far are kept. Training ends with them loaded.
     Every window counts once, however the dev set splits into batches.
+  - **Finite.** A nonfinite training loss or gradient stops the run before the
+    weights are updated (`RuntimeError`); a nonfinite dev loss, -inf included,
+    never becomes the best.
 """
 
 from __future__ import annotations
@@ -34,6 +37,16 @@ FINAL_SHARE = 0.01
 CLIP = 1.0
 #: How many times a run scores the dev set.
 EVALUATIONS = 20
+
+
+def _check_finite(value: float, what: str, step: int) -> None:
+    if math.isfinite(value):
+        return
+    raise RuntimeError(
+        f"The {what} is {value} at step {step}; training stopped before the update, so "
+        "the weights are those of the step before. For a network, lower the learning "
+        "rate (`lr`). For a thermal model, check its parameters' boxes and priors: a "
+        "capacity or resistance near zero, or a box far off the data, blows a rollout up.")
 
 
 @dataclass
@@ -109,11 +122,13 @@ def fit(problem, optimizer, train_batches: Iterator[dict], dev_batches: Iterable
         problem.train()
         output = problem(move_to_device(next(train_batches), device))
         loss = output["train_loss"]
+        _check_finite(loss.item(), "training loss", step)
         if scale is None:
             scale = _loss_scale(loss)
         optimizer.zero_grad()
         (loss / scale).backward()
-        torch.nn.utils.clip_grad_norm_(problem.parameters(), CLIP)
+        norm = torch.nn.utils.clip_grad_norm_(problem.parameters(), CLIP)
+        _check_finite(norm.item(), "gradient norm", step)
         optimizer.step()
         scheduler.step()
         if step == 1:
@@ -128,7 +143,7 @@ def fit(problem, optimizer, train_batches: Iterator[dict], dev_batches: Iterable
         losses = []
         output = {**output, **_score_dev(problem, dev_batches, device)}
         dev = output["mean_dev_loss"].item()
-        if dev < best_dev:
+        if math.isfinite(dev) and dev < best_dev:
             best_dev, best_state = dev, deepcopy(problem.state_dict())
         if logger is not None:
             logger.log_metrics(output, step=step)

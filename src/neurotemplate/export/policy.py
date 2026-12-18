@@ -44,9 +44,9 @@ import torch.nn as nn
 from neurotemplate.control.losses import resolve_objective
 from neurotemplate.control.pipeline import evaluate_closed_loop
 from neurotemplate.control.controller import describe_controller
-from neurotemplate.control.mpc import MPC, _inner_keys
+from neurotemplate.control.mpc import MPC
 from neurotemplate.control.policy import (
-    _bound_side, _PerStepBounds, read_columns, with_control_bounds,
+    _bound_order, _bound_side, _moving_bounds, read_columns,
 )
 from neurotemplate.control.closed_loop import power_term
 from neurotemplate.export import ccode
@@ -279,6 +279,8 @@ def export_policy(*, policy_node, cl_system, cfg, sysid_cfg,
                      describe_controller(policy_node, cfg, sysid_cfg, nm_mapping),
                      graph_format)
         if mpc is None:
+            # The runtime refuses a command whose limits cross, as the policy does.
+            spec["control_bounds"] = _bounds_spec(cfg, nm_mapping)
             # Trace on two real windows: batch >= 2, see trace.export_graph.
             write_graph(graph, tuple(x[:2] for x in physical.values()),
                         [GRAPH_NAMES[s.key] for s in inputs], ["u"],
@@ -350,27 +352,29 @@ def _check_mpc_package(graph_format: str, out_dir: Path) -> None:
 def _mpc_block(mpc: MPC, cfg, nm_mapping: dict[str, list[str]]) -> dict:
     """What the runtime's planner needs: `policy.json`'s `mpc`."""
     objective = resolve_objective(cfg, nm_mapping)
-    keys, input_map = _inner_keys(objective.r_columns)
-    bounds = with_control_bounds(torch.nn.Identity(), cfg, nm_mapping, keys, input_map,
-                                 mpc.umin, mpc.umax)
-    order = ([nm_mapping["U"][j] for j in bounds.columns]
-             if isinstance(bounds, _PerStepBounds) else [])
-
-    def side(raw) -> dict:
-        name, offset = _bound_side(raw)
-        return {"value": offset} if name is None else {"column": name, "offset": offset}
-
     return {
         "horizon": mpc.horizon, "lr": mpc.lr, "rtol": mpc.rtol, "patience": mpc.patience,
         "max_iters": mpc.max_iters, "hmax": mpc.hmax,
         "umin": mpc.umin.tolist(), "umax": mpc.umax.tolist(),
-        "control_bounds": [{"column": c, "low": side(cfg.control_bounds[c][0]),
-                            "high": side(cfg.control_bounds[c][1])} for c in order],
+        "control_bounds": _bounds_spec(cfg, nm_mapping),
         "terms": [{"name": t.name, "column": t.column, "target": t.target, "map": t.map,
                    "norm": t.norm, "weight": t.weight, "gain": t.gain}
                   for t in objective.terms],
         "power": objective.reads_power,
     }
+
+
+def _bounds_spec(cfg, nm_mapping: dict[str, list[str]]) -> list[dict]:
+    """The moving `control_bounds`, in the order their sides read each other, as the
+    runtime reads them."""
+    moving = _moving_bounds(cfg)
+
+    def side(raw) -> dict:
+        name, offset = _bound_side(raw)
+        return {"value": offset} if name is None else {"column": name, "offset": offset}
+
+    return [{"column": c, "low": side(moving[c][0]), "high": side(moving[c][1])}
+            for c in _bound_order(moving, nm_mapping["U"])]
 
 
 class _PowerGraph(torch.nn.Module):
