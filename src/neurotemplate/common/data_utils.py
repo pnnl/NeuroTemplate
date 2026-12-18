@@ -181,9 +181,15 @@ def check_timestep(seconds: float, steps_per_hour: Optional[float], where: str) 
                           "to check the data against.")
     expected = timestep_microseconds(steps_per_hour)
     if round(Fraction(seconds) * 1_000_000) != round(expected):
-        raise ValueError(f"{where}: rows are {seconds:g} s apart, but the model was trained "
-                         f"on {float(expected) / 1e6:g} s steps. Resample the data in data "
-                         "preparation, or use a model trained at this timestep.")
+        raise ValueError(f"{where}: rows are {_seconds(seconds)} s apart, but the model "
+                         f"was trained on {_seconds(expected / 1_000_000)} s steps. Resample "
+                         "the data in data preparation, or use a model trained at this "
+                         "timestep.")
+
+
+def _seconds(value) -> str:
+    """Seconds to the microsecond, without trailing zeros: 300, 0.5, 300.000001."""
+    return f"{float(value):.6f}".rstrip("0").rstrip(".")
 
 
 def load_split(paths: list[str], name: str, steps_per_hour: Optional[float] = None,

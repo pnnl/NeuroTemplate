@@ -185,9 +185,9 @@ def load_trained_dynamics(
 def evaluate_trained(cfg, dyn_sys, data_paths: list[str], norm_stats: dict,
                      nm_mapping: dict[str, list[str]],
                      synth_cfg: Optional[SynthSpec],
-                     plot_dir: Optional[Path], run_id: str):
-    """Evaluate run `run_id`'s loaded model on `data_paths`: one split, one or more
-    CSVs, each on the timestep the model trained at.
+                     plot_dir: Optional[Path], run_id: Optional[str] = None):
+    """Evaluate a loaded model on `data_paths`: one split, one or more CSVs, each
+    on the timestep the model trained at. `run_id` only names the run in a refusal.
 
     The model normalises with the run's own `norm_stats`, never stats fitted
     to this data: it only reads inputs in the scaling it trained under.
