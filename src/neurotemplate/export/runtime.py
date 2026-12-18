@@ -70,18 +70,9 @@ class State:
     hidden: Optional[np.ndarray]  # [1, state_width], None when cold
 
 
-class PlanFailed(RuntimeError):
-    """An MPC plan never scored a finite objective, so there is no command to issue."""
-
-
-class InfeasibleCommand(ValueError):
-    """A command's lower limit above its upper one (`control_bounds`): no command meets
-    both, and none is returned."""
-
-
 def _limits(entry: dict, side, where: str):
     """(low, high) of one `control_bounds` entry, `side(spec)` reading each side's
-    values; a crossing raises `InfeasibleCommand`, naming the first window (and step).
+    values; a crossing raises `ValueError`, naming the first window (and step).
     Works on numpy arrays and torch tensors alike."""
     low, high = side(entry["low"]), side(entry["high"])
     crossed = np.asarray(low > high)
@@ -89,7 +80,7 @@ def _limits(entry: dict, side, where: str):
         first = tuple(int(i) for i in np.argwhere(crossed)[0])
         values = [np.broadcast_to(np.asarray(getattr(x, "detach", lambda: x)(), dtype=float),
                                   crossed.shape)[first] for x in (low, high)]
-        raise InfeasibleCommand(
+        raise ValueError(
             f"control_bounds for {entry['column']!r} cross in {where} at "
             f"(window{', step' if len(first) > 1 else ''}) {first}: low {entry['low']} = "
             f"{values[0]:.6g} > high {entry['high']} = {values[1]:.6g}. No command meets "
@@ -378,7 +369,7 @@ class Policy:
         only the inputs `self.inputs` names are read. `time_s`, for an MPC policy
         only, is the step's deadline: planning stops once that many seconds
         have passed, if it has not converged first. An MPC plan that never scored
-        finitely raises `PlanFailed`; `self.status` and `self.diverged` describe the solve.
+        finitely raises `RuntimeError`; `self.status` and `self.diverged` describe the solve.
         """
         windows = {"y": y, "u_history": u_history, "d": d, "r": r}
         feed = self._feed({name: None if windows[name] is None
@@ -387,8 +378,8 @@ class Policy:
             u, self._previous, self.status, self.diverged = self._planner.plan(
                 feed, self._previous, time_s)
             if self.status[0] == "failed":
-                raise PlanFailed("the MPC plan never scored a finite objective "
-                                 "(NaN or infinite at every Adam step): no command.")
+                raise RuntimeError("the MPC plan never scored a finite objective "
+                                   "(NaN or infinite at every Adam step): no command.")
         elif time_s is not None:
             raise ValueError("time_s is an MPC policy's planning deadline; this "
                              "policy is one graph call and does not plan.")
@@ -545,12 +536,12 @@ class _Planner:
             with torch.no_grad():
                 share.clamp_(0, 1)
                 share[stopped] = best_share[stopped]
-        status = ["failed" if not np.isfinite(b) else "patience" if halted else ended
-                  for b, halted in zip(best.tolist(), stopped.tolist())]
-        failed = torch.tensor([s == "failed" for s in status])
+        failed = ~torch.isfinite(best)
+        status = ["failed" if bad else "patience" if halted else ended
+                  for bad, halted in zip(failed.tolist(), stopped.tolist())]
         with torch.no_grad():
             u = self._commands(best_share, r)[:, 0].masked_fill(failed[:, None], torch.nan)
-        return u.numpy(), best_share, status, (~finite & torch.isfinite(best)).tolist()
+        return u.numpy(), best_share, status, (~finite & ~failed).tolist()
 
     def _commands(self, share, r):
         """The plan's commands, [batch, horizon, nu], inside every bound."""

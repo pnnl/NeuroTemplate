@@ -74,8 +74,8 @@ class MPC(nn.Module):
                        "D": len(nm_mapping["D"]), "R": len(self.r_columns)}
         self.previous = None    # the last solve's plan, share [b, horizon, nu]
         self.solves: list[int] = []     # Adam steps each solve took
-        self.failed: list[int] = []     # windows each solve found no finite plan for
-        self.diverged: list[int] = []   # windows each solve kept an earlier plan for
+        self.failed = 0     # window solves without a finite plan
+        self.diverged = 0   # window solves that kept an earlier finite plan
 
     def input_map(self) -> dict:
         """Each key `hmax` steps back; D and R `horizon` ahead."""
@@ -118,14 +118,15 @@ class MPC(nn.Module):
             result = solve(plan, lambda: self.objective(loop(dict(data))), self.lr,
                            self.rtol, self.patience, self.max_iters)
         self.solves.append(result.steps)
-        self.failed.append(int(result.failed.sum()))
-        self.diverged.append(int(result.diverged.sum()))
+        failed = result.failed
+        self.failed += int(failed.sum())
+        self.diverged += int(result.diverged.sum())
         plan.step = 0
         with torch.no_grad():
             first = loop(dict(data))["U"][:, self.hmax - 1]
         self.previous = plan.share.detach()
         # A failed window issues no command: NaN, never its unscored start.
-        return first.masked_fill(result.failed[:, None], torch.nan)
+        return first.masked_fill(failed[:, None], torch.nan)
 
 
 @beartype

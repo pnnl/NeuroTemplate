@@ -152,17 +152,6 @@ def _bound_side(side) -> tuple[Optional[str], float]:
     return None, float(side)
 
 
-class InfeasibleBounds(ValueError):
-    """A command's lower limit above its upper one at some step: no command meets both.
-    Raised before the command is issued; nothing picks a side."""
-
-
-def _tracing() -> bool:
-    """Inside an export trace, where a data-dependent check cannot run; the exported
-    runtime checks the limits itself."""
-    return torch.jit.is_tracing() or torch.compiler.is_exporting() or torch.compiler.is_compiling()
-
-
 class _PerStepBounds(nn.Module):
     """Map bounded columns' commands from their fixed range onto a per-step range.
 
@@ -172,7 +161,7 @@ class _PerStepBounds(nn.Module):
     column: a reference (R) or a disturbance (D) at its window's present row,
     or another command (U) as this step emits it. A linear map rather than a
     clamp, so the whole range keeps a gradient. `low == high` forces the command;
-    `low > high` raises `InfeasibleBounds` naming the step, windows, sources and limits.
+    `low > high` raises `ValueError` naming the step, windows, sources and limits.
     A traced graph cannot raise, so there a crossed command is NaN, never a value.
 
     Columns are mapped in `order`, each after any bounded command it reads, so
@@ -212,13 +201,16 @@ class _PerStepBounds(nn.Module):
         like = columns[self.columns[n]]
         low = self._side(2 * n, args, columns, like)
         high = self._side(2 * n + 1, args, columns, like)
-        if not _tracing():
+        # During export the graph marks crossings with NaN and the runtime raises.
+        tracing = (torch.jit.is_tracing() or torch.compiler.is_exporting()
+                   or torch.compiler.is_compiling())
+        if not tracing:
             crossed = low > high
             if crossed.any():
                 windows = crossed.nonzero().flatten()
                 column, (low_side, high_side) = self.declared[n]
                 first = int(windows[0])
-                raise InfeasibleBounds(
+                raise ValueError(
                     f"control_bounds[{column!r}] = [{low_side!r}, {high_side!r}] crosses at "
                     f"step {step}, window(s) {windows[:10].tolist()}"
                     f"{' ...' if len(windows) > 10 else ''}: low {float(low[first]):.6g} > "
@@ -596,10 +588,10 @@ def check_schedules(cfg, nm_mapping: dict[str, list[str]], norm_stats: NormStats
                         f"{float(np.broadcast_to(high, crossed.shape)[row]):.6g}")
                 reach[column] = (low, high)
     if problems:
-        raise InfeasibleBounds("control_bounds cross in the record, so no command can meet "
-                               "both limits there: " + "; ".join(problems[:5])
-                               + (" ..." if len(problems) > 5 else "")
-                               + ". Fix the schedule or the bounds.")
+        raise ValueError("control_bounds cross in the record, so no command can meet "
+                         "both limits there: " + "; ".join(problems[:5])
+                         + (" ..." if len(problems) > 5 else "")
+                         + ". Fix the schedule or the bounds.")
 
 
 def _per_step_bounds(net, moving: dict[str, list], nm_mapping, keys, input_map, r_columns,

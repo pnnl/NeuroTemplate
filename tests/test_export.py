@@ -341,14 +341,14 @@ def _assert_a_crossed_band_is_refused(policy_dir):
     """The package refuses a step whose band floor sits above its ceiling, naming the
     window, rather than issuing a command outside one side."""
     from control_fixtures import HIGH, LOW
-    from neurotemplate.export.runtime import InfeasibleCommand, read_windows
+    from neurotemplate.export.runtime import read_windows
 
     policy = Policy(policy_dir)
     windows = read_windows(policy_dir / "reference" / "inputs.csv", policy.inputs)
     r = policy.inputs["r"]
     low, high = r["columns"].index(LOW), r["columns"].index(HIGH)
     windows["r"][1:2, :, low] = windows["r"][1:2, :, high] + 1.0
-    with pytest.raises(InfeasibleCommand, match=r"cross in .* at \(window.*\) \(1"):
+    with pytest.raises(ValueError, match=r"cross in .* at \(window.*\) \(1"):
         policy.act_batch(windows)
 
 
@@ -472,7 +472,7 @@ def test_an_mpc_run_exports_a_planner_beside_its_surrogate(tmp_path):
 
     # A window whose objective is NaN at every Adam step gets no command; its
     # batch-mates plan as they would alone, and `act` refuses rather than issue one.
-    from neurotemplate.export.runtime import PlanFailed, read_windows
+    from neurotemplate.export.runtime import read_windows
     policy = Policy(result.out_dir / "policy")
     windows = read_windows(result.out_dir / "policy" / "reference" / "inputs.csv",
                            policy.inputs)
@@ -486,5 +486,5 @@ def test_an_mpc_run_exports_a_planner_beside_its_surrogate(tmp_path):
     assert policy.status[1] == "failed" and policy.status[0] != "failed"
     single = {name: x[1] for name, x in windows.items()}
     policy._planner._objective = lambda share, *args: objective(share, *args) * torch.nan
-    with pytest.raises(PlanFailed):
+    with pytest.raises(RuntimeError, match="MPC plan never scored a finite objective"):
         policy.act(**single)

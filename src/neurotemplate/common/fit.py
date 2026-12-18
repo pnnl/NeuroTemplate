@@ -13,7 +13,7 @@ A fixed budget of `iters` steps, as in the amortized-weights paper's protocol:
   - **Dev.** `EVALUATIONS` times, evenly spaced and at the last step, the dev set is
     scored and the best weights so far are kept. Training ends with them loaded.
   - **Finite.** A nonfinite training loss or gradient stops the run before the
-    weights are updated (`NonfiniteUpdate`); a nonfinite dev loss, -inf included,
+    weights are updated (`RuntimeError`); a nonfinite dev loss, -inf included,
     never becomes the best.
 """
 
@@ -38,15 +38,10 @@ CLIP = 1.0
 EVALUATIONS = 20
 
 
-class NonfiniteUpdate(RuntimeError):
-    """A training step's loss or gradient is NaN or infinite; the weights are as they
-    were before that step."""
-
-
 def _check_finite(value: float, what: str, step: int) -> None:
     if math.isfinite(value):
         return
-    raise NonfiniteUpdate(
+    raise RuntimeError(
         f"The {what} is {value} at step {step}; training stopped before the update, so "
         "the weights are those of the step before. For a network, lower the learning "
         "rate (`lr`). For a thermal model, check its parameters' boxes and priors: a "

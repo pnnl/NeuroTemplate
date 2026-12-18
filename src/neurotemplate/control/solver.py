@@ -24,7 +24,6 @@ whose objective went nonfinite after a finite one keeps that earlier plan, and
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Callable
 
@@ -63,25 +62,24 @@ PATIENCE, MAX_ITERS, FAILED = "patience", "max_iters", "failed"
 @dataclass(frozen=True)
 class Solve:
     steps: int              # Adam steps taken
-    status: list[str]       # per window: PATIENCE, MAX_ITERS or FAILED (no finite objective)
+    stopped: torch.Tensor   # patience exhausted, including windows that never scored
     best: torch.Tensor      # each window's best finite objective, inf when FAILED, [batch]
     diverged: torch.Tensor  # per window: kept an earlier plan after a nonfinite objective
 
     @property
     def converged(self) -> bool:
         """Every window stopped on patience with a finite plan, before max_iters."""
-        return all(s == PATIENCE for s in self.status)
+        return bool((self.stopped & ~self.failed).all())
 
     @property
     def failed(self) -> torch.Tensor:
         """Per window, [batch] bool: no plan scored finitely."""
-        return torch.tensor([s == FAILED for s in self.status], device=self.best.device)
+        return ~torch.isfinite(self.best)
 
-
-def window_status(best: torch.Tensor, stopped: torch.Tensor) -> list[str]:
-    """Each window's status from its best objective and whether patience stopped it."""
-    return [FAILED if not math.isfinite(b) else PATIENCE if halted else MAX_ITERS
-            for b, halted in zip(best.tolist(), stopped.tolist())]
+    @property
+    def status(self) -> list[str]:
+        return [FAILED if failed else PATIENCE if stopped else MAX_ITERS
+                for failed, stopped in zip(self.failed.tolist(), self.stopped.tolist())]
 
 
 def solve(plan: SharePlan, window_objective: Callable[[], torch.Tensor], lr: float,
@@ -123,5 +121,5 @@ def solve(plan: SharePlan, window_objective: Callable[[], torch.Tensor], lr: flo
             share[stopped] = best_share[stopped]
     with torch.no_grad():
         share.copy_(best_share)
-    return Solve(steps=steps, status=window_status(best, stopped), best=best,
+    return Solve(steps=steps, stopped=stopped, best=best,
                  diverged=~finite & torch.isfinite(best))

@@ -12,7 +12,7 @@ from neurotemplate.control.controller import build_controller
 from neurotemplate.control.losses import resolve_objective
 from neurotemplate.control.pipeline import evaluate_closed_loop, evaluation_windows
 from neurotemplate.control.plan import plan_on_surrogate
-from neurotemplate.control.policy import InfeasibleBounds, build_policy
+from neurotemplate.control.policy import build_policy
 from neurotemplate.control.windows import horizons, scored_steps
 from control_fixtures import HIGH, LOW, SETPT, full_setup, make_nm_mapping, make_tracking_plant
 from model_fixtures import steps
@@ -87,7 +87,7 @@ def test_mpc_refuses_a_band_that_crosses_its_bound_instead_of_commanding():
     _, plant = make_tracking_plant(sysid_cfg, nm)
     data, _ = evaluation_windows(cfg, sysid_cfg, [s["frame"]], nm)
     cl = build_closed_loop(plant, build_controller(cfg, sysid_cfg, nm, ns, plant), cfg, sysid_cfg)
-    with pytest.raises(InfeasibleBounds, match="crosses at step 0"):
+    with pytest.raises(ValueError, match="crosses at step 0"):
         cl(dict(data))
 
 
@@ -115,7 +115,7 @@ def test_an_mpc_window_with_no_finite_objective_issues_no_command():
 
     clean, _ = first_commands(False)
     poisoned, mpc = first_commands(True)
-    assert torch.isnan(poisoned[1]).all() and mpc.failed == [1]
+    assert torch.isnan(poisoned[1]).all() and mpc.failed == 1
     assert torch.equal(poisoned[0], clean[0])
 
 
@@ -183,6 +183,8 @@ def test_random_starts_cannot_rescue_a_failed_controller(fail_all):
     mpc.callable.objective = lambda o: torch.where(failed, torch.nan, objective(o))
     cl = build_closed_loop(plant, mpc, cfg, sysid_cfg)
     results, out = evaluate_closed_loop(cfg, sysid_cfg, cl, [s["frame"]], nm, ns)
+    assert mpc.callable.failed == int(failed.sum()) * cfg.test_horizon_steps
+    assert mpc.callable.diverged == 0
     assert math.isnan(results.comfort_violation_rate)
     assert all(math.isnan(m.violation_rate) for m in results.comfort)
 

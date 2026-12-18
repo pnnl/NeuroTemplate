@@ -174,17 +174,17 @@ def train_control(cfg: ControlConfig,
                 loss, run_objective_pass(problem, balance_batch))
         else:
             save_checkpoint(logger, problem.state_dict())
-            for counts in (policy_node.callable.solves, policy_node.callable.failed,
-                           policy_node.callable.diverged):
-                counts.clear()   # count the evaluation's solves only
+            mpc = policy_node.callable
+            mpc.solves.clear()   # count the evaluation's solves only
+            mpc.failed = mpc.diverged = 0
 
         results, out = evaluate_closed_loop(
             cfg, sysid_cfg, cl_system, test_dfs, nm_mapping, norm_stats,
         )
         if not trains:
-            arch["solves"] = list(policy_node.callable.solves)
-            arch["failed_windows"] = sum(policy_node.callable.failed)
-            arch["diverged_windows"] = sum(policy_node.callable.diverged)
+            arch["solves"] = list(mpc.solves)
+            arch["failed_windows"] = mpc.failed
+            arch["diverged_windows"] = mpc.diverged
 
         if cfg.plot:
             # `t` is elapsed seconds from each file's first row, so the plots

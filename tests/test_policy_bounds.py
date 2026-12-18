@@ -7,7 +7,7 @@ from neurotemplate.control.closed_loop import build_closed_loop
 from neurotemplate.control.losses import resolve_objective
 from neurotemplate.control.pipeline import score_rollout
 from neurotemplate.control.policy import (
-    InfeasibleBounds, _per_step_bounds, build_policy, check_schedules, control_box,
+    _per_step_bounds, build_policy, check_schedules, control_box,
 )
 from neurotemplate.metrics.control import SATURATION_TOL, actuation_metrics
 from neurotemplate.control.windows import build_window_dict, horizons
@@ -134,7 +134,7 @@ def _referenced(bounds, low, high, u):
 def test_a_crossing_raises_instead_of_issuing_either_side(bounds):
     net, r = _referenced(bounds, 25.0, 25.0, torch.rand(4, 1))
     r[:, 0] = 26.0 if bounds[SETPT][0] == LOW else 25.0
-    with pytest.raises(InfeasibleBounds, match=r"window\(s\) \[0, 1, 2, 3\]: low 26 > high 25"):
+    with pytest.raises(ValueError, match=r"window\(s\) \[0, 1, 2, 3\]: low 26 > high 25"):
         net(r)
 
 
@@ -146,7 +146,7 @@ def test_a_chained_command_that_crosses_raises_whatever_the_declaration_order(bo
     """Cooling at least 2 °C above heating under a 25 °C ceiling: heating at 24
     asks for cooling at 26, which used to be issued."""
     u = torch.tensor([[0.0, 0.5], [1.0, 0.5]])          # heating at 15, then at 24
-    with pytest.raises(InfeasibleBounds, match=r"Cool.*window\(s\) \[1\]: low 26 > high 25"):
+    with pytest.raises(ValueError, match=r"Cool.*window\(s\) \[1\]: low 26 > high 25"):
         _ordered(bounds, u)
 
 
@@ -172,7 +172,7 @@ def test_a_feasible_command_survives_the_inverse_then_the_map():
 def test_a_rollout_whose_band_crosses_its_bound_fails_visibly():
     """A ceiling 3 °C under the band's top crosses its floor on every band narrower than
     3 °C: the closed loop, as trained and evaluated, stops there."""
-    with pytest.raises(InfeasibleBounds, match="crosses at step 0"):
+    with pytest.raises(ValueError, match="crosses at step 0"):
         _rollout(control_bounds={SETPT: [LOW, [HIGH, -3.0]]})
 
 
@@ -186,7 +186,7 @@ def test_a_schedule_that_crosses_is_refused_before_training():
     cfg, nm, ns = s["cfg"], s["nm"], s["norm_stats"]
     cfg.control_bounds = {SETPT: [LOW, HIGH]}
     check_schedules(cfg, nm, ns, {"train": [_frame([22.0, 23.0], [24.0, 24.0])]})
-    with pytest.raises(InfeasibleBounds, match=r"dev file 0 at 2024-08-02 06:40.*low 26 > high 25"):
+    with pytest.raises(ValueError, match=r"dev file 0 at 2024-08-02 06:40.*low 26 > high 25"):
         check_schedules(cfg, nm, ns, {"dev": [_frame([22.0, 26.0], [24.0, 25.0])]})
 
 
@@ -203,7 +203,7 @@ def test_a_chain_is_refused_before_training_only_when_it_must_cross():
     check_schedules(cfg, nm, stats, {"train": [frame]})
     # Heating at least at the band's floor, 24, always asks cooling for 26.
     cfg.control_bounds = {"Heat [°C]": [[LOW, 2.0], 30.0], "Cool [°C]": [["Heat [°C]", 2.0], 25.0]}
-    with pytest.raises(InfeasibleBounds, match="'Cool"):
+    with pytest.raises(ValueError, match="'Cool"):
         check_schedules(cfg, nm, stats, {"train": [frame]})
 
 
@@ -240,8 +240,7 @@ def test_distinct_float32_limits_still_allow_a_choice():
 def test_a_traced_graph_returns_nan_for_a_crossed_command(monkeypatch):
     """A trace cannot raise, so an exported graph run without runtime.py issues NaN, not
     a command on either side."""
-    import neurotemplate.control.policy as policy_module
-    monkeypatch.setattr(policy_module, "_tracing", lambda: True)
+    monkeypatch.setattr(torch.jit, "is_tracing", lambda: True)
     net, r = _referenced({SETPT: [LOW, 25.0]}, 26.0, 25.0, torch.full((2, 1), 0.3))
     r[1, 0] = 24.0
     out = net(r)

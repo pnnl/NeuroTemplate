@@ -189,8 +189,8 @@ in `policy_window`, so the deployed policy is handed it.
 A low above its high leaves no command, and nothing picks a side. A record whose bounds cross whatever
 is commanded is refused before training, naming the split, file, time and both limits. A crossing that
 depends on what is commanded (cooling 2 °C above a heating setpoint that may reach the ceiling) stops
-the rollout or plan with `InfeasibleBounds`, naming the step, the windows and both limits; the exported
-`Policy` raises `InfeasibleCommand` the same way, before returning any command. Equal sides force
+the rollout or plan with `ValueError`, naming the step, the windows and both limits; the exported
+`Policy` raises `ValueError` the same way, before returning any command. Equal sides force
 the command. The reportcard counts "at a bound" against the limits in force at each step, forced steps
 apart, and commands outside the training record's range separately.
 
@@ -216,7 +216,7 @@ at it.
 Only a finite objective scores a plan. A window whose objective is NaN or infinite at every step has
 failed: it issues no command (NaN in the rollout; the reportcard counts these), never its unscored start,
 and its batch-mates plan as they would alone. A window that went nonfinite after a finite plan commands
-that earlier plan, and the reportcard says how often. Exported, `Policy.act` raises `PlanFailed`;
+that earlier plan, and the reportcard says how often. Exported, `Policy.act` raises `RuntimeError`;
 `Policy.act_batch` returns NaN for a failed window, and `Policy.status` gives each window's
 `patience`, `max_iters`, `deadline` or `failed` (`Policy.diverged` the earlier-plan case).
 
@@ -226,7 +226,7 @@ objective and at least one finite plan. It reports how many windows both rows sh
 controller and plan failures separately. If no pairs remain, the comparison stops with an error.
 
 Training stops at a NaN or infinite training loss or gradient before the update, naming the step, with the
-weights from the step before (`NonfiniteUpdate`). A nonfinite dev loss, -inf included, is never kept as best.
+weights from the step before (`RuntimeError`). A nonfinite dev loss, -inf included, is never kept as best.
 
 A trained policy is one forward pass per step and MPC is a solve, so the choice is compute against what
 `nt control gap` says a policy leaves on the table. Both are scored the same way, and both export (MPC with

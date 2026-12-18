@@ -45,7 +45,7 @@ from neurotemplate.control.pipeline import (
     ControlResults, evaluation_windows, score_rollout,
 )
 from neurotemplate.control.policy import control_box, with_control_bounds
-from neurotemplate.control.solver import FAILED, MAX_ITERS, SharePlan, share_of, solve
+from neurotemplate.control.solver import SharePlan, share_of, solve
 
 
 @dataclass(frozen=True)
@@ -146,17 +146,13 @@ def plan_on_surrogate(cfg, sysid_cfg, cl_system, policy_node: Node, test_dfs: li
     if not keep.any():
         raise RuntimeError(f"Controller gap unavailable. No valid pairs in {windows} windows "
                            f"({controller_failed} controller failures, {failed} plan failures).")
-    best_share = plan.share.detach().reshape(starts, windows, steps, nu)[
-        winner, torch.arange(windows, device=device)]
+    winners = winner * windows + torch.arange(windows, device=device)
+    retained = winners[keep]
+    best_share = plan.share.detach()[retained]
     worst = torch.where(torch.isfinite(by_start), by_start, best).max(dim=0).values
     spread = (worst - best) / best.abs().clamp_min(1e-12)
 
-    # The winning start's stop, per window: start-major, as the batch was built.
-    status = [result.status[s * windows + w] for w, s in enumerate(winner.tolist())]
-    diverged = result.diverged.reshape(starts, windows)[winner, torch.arange(windows)]
-    retained = keep.tolist()
-
-    final, _ = _plan_loop(SharePlan(umin, umax, best_share[keep]), cfg, sysid_cfg,
+    final, _ = _plan_loop(SharePlan(umin, umax, best_share), cfg, sysid_cfg,
                           nm_mapping, policy_node, plant, umin, umax, steps)
     with torch.no_grad():
         out = final({key: x[keep] for key, x in data.items()})
@@ -174,8 +170,8 @@ def plan_on_surrogate(cfg, sysid_cfg, cl_system, policy_node: Node, test_dfs: li
                       policy=policy_balance, plan=objective_balance(loss, loss(out)),
                       steps=result.steps, max_iters=cfg.solver["max_iters"],
                       windows=windows, controller_failed=controller_failed, failed=failed,
-                      failed_starts=result.status.count(FAILED),
-                      capped=sum(s == MAX_ITERS and k for s, k in zip(status, retained)),
-                      diverged=int(diverged[keep].sum()), starts=starts,
+                      failed_starts=int(result.failed.sum()),
+                      capped=int((~result.stopped[retained]).sum()),
+                      diverged=int(result.diverged[retained].sum()), starts=starts,
                       own_start_best=float((winner[keep] == 0).float().mean()),
                       start_spread=float(spread[keep].median()), time_s=tic() - t0)
