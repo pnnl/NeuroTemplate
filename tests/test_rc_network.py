@@ -435,7 +435,8 @@ def test_a_mode_faster_than_a_step_is_not_placed():
     from neurotemplate.modeling.network import Fit
     fit = SimpleNamespace(taus_h=[1e-6, 0.4, 40.0, 900.0], taus_se_h=[1e-4, 0.1, 5.0, 50.0],
                           record_h=500.0, step_h=0.5)
-    assert Fit.unplaced_modes.fget(fit) == [1e-6, 900.0]
+    assert Fit.mode_violations(fit) == [(1e-6, 1e-4, ["faster than a tenth of a step"]),
+                                        (900.0, 50.0, ["slower than the record"])]
 
 
 def test_a_zone_without_scale_takes_its_one_heat_in_kw():
@@ -553,3 +554,79 @@ def test_an_rc_network_on_a_device_without_float64_is_refused_but_an_mlp_is_not(
 def test_apples_gpu_is_known_to_lack_float64():
     assert not nw.supports_float64(torch.device("mps"))
     assert nw.supports_float64(torch.device("cpu"))
+
+
+# ── The ladder's decision record (ticket 18) ─────────────────────
+
+def _fit_stub(ll, n_params, modes, converged=True):
+    """A fit on 100 h of 30 min steps; `modes` is [(tau_h, se_h)]."""
+    net = Rung().network((HEAT,), None, (), {HEAT: 1.0})
+    return nw.Fit(net, {}, ll, 200, n_params, {}, torch.zeros(0, 0), [t for t, _ in modes],
+                  [se for _, se in modes], [], converged, 100.0, DT_H)
+
+
+RESOLVED = (2.0, 0.1)
+
+
+def _record(fits):
+    """Select over `fits` (a missing rung fails), and the record both ways."""
+    import json
+    from neurotemplate.modeling.cli.data import decision_lines
+
+    def fit_rung(rung, parents):
+        if rung.name not in fits:
+            raise nw.FitFailed(rung.name)
+        return [fits[rung.name]]
+
+    selection = ladder.forward_select(fit_rung, solar=False)
+    record = ladder.decision_record(selection)
+    lines = decision_lines(record)
+    assert decision_lines(json.loads(json.dumps(record))) == lines   # CLI and JSON agree
+    return selection, record, "\n".join(lines)
+
+
+def test_a_genuine_likelihood_stop_names_the_test_applied():
+    selection, record, text = _record({
+        "Ti": _fit_stub(0.0, 4, [RESOLVED]),
+        "TiTm": _fit_stub(1.0, 8, [RESOLVED, (20.0, 2.0)]),
+        "TiTe": _fit_stub(0.5, 8, [RESOLVED, (10.0, 1.0)])})
+    assert selection.chosen == "Ti"
+    assert record[0]["test"]["child"] == "TiTm" and not record[0]["test"]["promoted"]
+    assert "From Ti: stopped; the best eligible child, TiTm, has p ≈ 0.736" in text
+
+
+def test_no_eligible_child_is_said_and_each_broken_rule_is_named():
+    """As in the May record: one new mode far under a tenth of a step, one
+    with an infinite error bar and slower than the record."""
+    selection, record, text = _record({
+        "Ti": _fit_stub(0.0, 4, [RESOLVED]),
+        "TiTm": _fit_stub(80.0, 8, [(0.0002, 0.0001), RESOLVED]),
+        "TiTe": _fit_stub(60.0, 8, [RESOLVED, (1e8, math.inf)])})
+    assert selection.chosen == "Ti" and record[0]["test"] is None
+    assert "no child is eligible, so no likelihood-ratio test was applied" in text
+    assert "TiTm: log L 80.0, 8 params, p ≈ <0.001 vs Ti; not eligible" in text
+    assert "0.0002 h ± 0.0001: faster than a tenth of a step" in text
+    assert "1e+08 h ± inf: infinite standard error, slower than the record" in text
+    assert "unresolved modes 1 (parent 0)" in text
+
+
+def test_a_failed_fit_is_recorded_and_the_ladder_goes_on():
+    selection, record, text = _record({
+        "Ti": _fit_stub(0.0, 4, [RESOLVED]),
+        "TiTe": _fit_stub(50.0, 8, [RESOLVED, (10.0, 1.0)])})
+    assert selection.chosen == "TiTe" and record[0]["test"]["promoted"]
+    assert {"child": "TiTm", "fit": "failed", "eligible": False} in record[0]["children"]
+    assert "TiTm: fit failed (non-finite likelihood); not eligible." in text
+    assert record[1]["parent"] == "TiTe" and record[1]["test"] is None
+
+
+def test_a_mode_the_parent_already_left_unresolved_does_not_bar_a_child():
+    slow = (500.0, 50.0)
+    selection, record, text = _record({
+        "Ti": _fit_stub(0.0, 4, [slow]),
+        "TiTm": _fit_stub(10.0, 8, [RESOLVED, slow]),
+        "TiTe": _fit_stub(30.0, 8, [slow, (1e8, math.inf)])})
+    assert selection.chosen == "TiTm"
+    eligible = {c["child"]: c["eligible"] for c in record[0]["children"]}
+    assert eligible == {"TiTm": True, "TiTe": False}
+    assert "unresolved modes 1 (parent 1)" in text and "unresolved modes 2 (parent 1)" in text

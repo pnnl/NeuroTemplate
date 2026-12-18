@@ -426,13 +426,24 @@ class Fit:
 
     @property
     def unplaced_modes(self) -> list[float]:
-        """The time constants the data does not place: an infinite error bar,
-        slower than the record is long, or faster than a tenth of a step, which
-        no record at this sampling can measure. A node that slow is decoupled
-        from ambient over this record; one that fast is a capacitance gone to
-        zero, which training cannot step through."""
-        return [t for t, se in zip(self.taus_h, self.taus_se_h)
-                if math.isinf(se) or t > self.record_h or t < self.step_h / 10]
+        """The time constants the data does not place (see `mode_violations`)."""
+        return [t for t, _, _ in self.mode_violations()]
+
+    def mode_violations(self) -> list[tuple[float, float, list[str]]]:
+        """`(tau, se, rules)` for each time constant the data does not place:
+        an infinite error bar, slower than the record is long, or faster than
+        a tenth of a step, which no record at this sampling can measure. A
+        node that slow is decoupled from ambient over this record; one that
+        fast is a capacitance gone to zero, which training cannot step through."""
+        out = []
+        for t, se in zip(self.taus_h, self.taus_se_h):
+            rules = [rule for rule, broken in (
+                ("infinite standard error", math.isinf(se)),
+                ("slower than the record", t > self.record_h),
+                ("faster than a tenth of a step", t < self.step_h / 10)) if broken]
+            if rules:
+                out.append((t, se, rules))
+        return out
 
 
 def default_start(network: Network) -> dict[str, float]:

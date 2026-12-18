@@ -30,6 +30,7 @@ boundary, as in the paper.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import Callable, Optional
 
@@ -226,6 +227,49 @@ def forward_select(fit_rung: Callable[[Rung, Optional[list[Fit]]], list[Fit]],
             break
         current = best
     return Selection(fits, rungs, parents, steps, current.name)
+
+
+def decision_record(selection: Selection, p_stop: float = P_STOP) -> list[dict]:
+    """Each step of `selection` as plain, JSON-ready data: every child of the
+    parent with its fit status, grid, time constants and the rules its modes
+    break, zone by zone beside the parent's unresolved count; whether it was
+    eligible; and the one test actually applied, to the best eligible child
+    (None when no child was eligible). Every child's p-value against the
+    parent is kept as a diagnostic, approximate: the child nests the parent
+    at a boundary and the tested one was picked among siblings."""
+    record = []
+    for step in selection.steps:
+        parent = selection.fits[step.parent]
+        children = [{"child": name, "fit": "failed", "eligible": False}
+                    for name in step.failed]
+        for name in step.candidates:
+            fits = selection.fits[name]
+            children.append({
+                "child": name, "fit": "ok", "eligible": name not in step.unidentified,
+                "log_likelihood": selection.log_likelihood(name),
+                "n_params": selection.n_params(name),
+                "p_value_approx": lr_p_value(
+                    selection.log_likelihood(step.parent), selection.n_params(step.parent),
+                    selection.log_likelihood(name), selection.n_params(name)),
+                "zones": [_zone_record(c, p) for c, p in zip(fits, parent)]})
+        test = None if step.best is None else {
+            "child": step.best, "p_value_approx": step.p_value, "threshold": p_stop,
+            "promoted": step.p_value <= p_stop}
+        record.append({"parent": step.parent, "test": test, "children": children})
+    return record
+
+
+def _zone_record(child: Fit, parent: Fit) -> dict:
+    def hours(x):  # JSON has no infinity
+        return None if math.isinf(x) else x
+    return {"status": "converged" if child.converged else "iteration cap",
+            "grid_h": child.step_h, "record_h": child.record_h,
+            "time_constants_h": child.taus_h,
+            "time_constants_se_h": [hours(se) for se in child.taus_se_h],
+            "unresolved": len(child.unplaced_modes),
+            "parent_unresolved": len(parent.unplaced_modes),
+            "violations": [{"tau_h": t, "se_h": hours(se), "rules": rules}
+                           for t, se, rules in child.mode_violations()]}
 
 
 def whiteness_lags(dt_h: float) -> int:

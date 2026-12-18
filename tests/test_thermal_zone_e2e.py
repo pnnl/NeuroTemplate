@@ -97,7 +97,12 @@ def test_declare_ladder_thermostat_train(tmp_path, monkeypatch, capsys):
     brief = capsys.readouterr().out
     assert "→" in brief and "params in ladder/*.json" in brief and "p vs parent" not in brief
     nt(["data", "ladder", "--config", str(config), "-v"])
-    assert "p vs parent" in capsys.readouterr().out
+    card = capsys.readouterr().out
+    assert "p vs parent" in card
+    from neurotemplate.modeling.cli.data import decision_lines
+    saved = json.loads((tmp_path / "ladder" / "zone.decisions.json").read_text(encoding="utf-8"))
+    assert saved["chosen"] == "TiTm" and saved["fit_grid_h"] > saved["forecast_grid_h"]
+    assert all(line in card for line in decision_lines(saved["steps"]))
     nt(["data", "thermostat", "--config", str(config), "--cooling", COOL_SP,
         "--heating", HEAT_SP])
     network = json.loads((tmp_path / "ladder" / "zone.json").read_text(encoding="utf-8"))

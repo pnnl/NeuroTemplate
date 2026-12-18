@@ -201,18 +201,26 @@ def ladder_main() -> None:
             fitted.append(zone)
         if skipped:
             skipped_blocks.append(zone.block)
+        record = ladder.decision_record(selection)
+        (out_dir / f"{zone.block}.decisions.json").write_text(json.dumps(
+            {"block": zone.block, "zone": zone.zone, "chosen": selection.chosen,
+             "fit_grid_h": coarse_h, "forecast_grid_h": fine_h, "steps": record},
+            indent=2, ensure_ascii=False))
         if verbose:
-            _print_ladder_card(zone, selection, candidate_fits, dev_raws, every, coarse_h,
-                               fine_h, len(train_raws), None if skipped else path)
+            _print_ladder_card(zone, selection, record, candidate_fits, dev_raws, every,
+                               coarse_h, fine_h, len(train_raws), None if skipped else path)
         elif skipped:
             print(f"{zone.zone}: {SKIPPED}")
         else:
             print(f"{zone.zone}: → {selection.chosen}   time constants {_taus_text(chosen)}")
+            if record:
+                print(f"  {_step_headline(record[-1])}")
             for note in _failed_notes(selection):
                 print(f"  {note}")
 
     if fitted:
         print(f"params in {out_dir}/*.json")
+    print(f"each step's decision in {out_dir}/<block>.decisions.json")
     if skipped_blocks:
         # Said once more at the end: on many zones the per-zone lines scroll past.
         print(f"Skipped {len(skipped_blocks)} of {len(zones)} blocks (no params file; give "
@@ -226,16 +234,18 @@ SKIPPED = ("insufficient data variation for RC model fit, skipped (no params fil
            "give the block another model)")
 
 
-def _print_ladder_card(zone: ThermalZone, selection, candidate_fits: dict, dev_raws,
-                       every: int, coarse_h: float, fine_h: float, n_files: int,
-                       path: Optional[Path]) -> None:
+def _print_ladder_card(zone: ThermalZone, selection, record: list[dict],
+                       candidate_fits: dict, dev_raws, every: int, coarse_h: float,
+                       fine_h: float, n_files: int, path: Optional[Path]) -> None:
     fits = {name: fs[0] for name, fs in selection.fits.items()}
     fits.update(candidate_fits)
     n_obs = next(iter(fits.values())).n_obs
     print(f"\n{zone.zone}: fitted on {n_obs:,} train steps of {coarse_h * 60:g} min"
-          + (f" in {n_files} files" if n_files > 1 else ""))
+          + (f" in {n_files} files" if n_files > 1 else "")
+          + f"; forecasts scored on the data's {fine_h * 60:g} min grid")
+    rmse_label = "RMSE 1 h / 24 h" + (", mean of per-file" if len(dev_raws) > 1 else "")
     print(f"  {'rung':<12}{'params':>6}{'log L':>9}{'p vs parent':>13}{'BIC':>8}"
-          f"{'white':>7}  RMSE 1 h / 24 h")
+          f"{'white':>7}  {rmse_label}")
     lags = ladder.whiteness_lags(coarse_h)
     for name, fit in fits.items():
         parent = selection.parents.get(name)
@@ -257,8 +267,10 @@ def _print_ladder_card(zone: ThermalZone, selection, candidate_fits: dict, dev_r
     print(f"  → {selection.chosen}   time constants {_taus_text(chosen)}")
     by_bic = min(fits, key=lambda n: fits[n].bic)
     if by_bic != selection.chosen:
-        print(f"  BIC prefers {by_bic}; the likelihood-ratio tests stop at {selection.chosen}.")
-    for note in _selection_notes(selection) + _fit_notes(chosen):
+        print(f"  BIC prefers {by_bic}.")
+    for line in decision_lines(record):
+        print(f"  {line}")
+    for note in _fit_notes(chosen):
         print(f"  {note}")
     if ladder.ljung_box(chosen.innovations, lags) < 0.05:
         print("  Innovations not white: time structure the network leaves out. On "
@@ -271,7 +283,8 @@ def _print_ladder_card(zone: ThermalZone, selection, candidate_fits: dict, dev_r
         print(f"  wrote: {path}  — the block takes it as "
               f"`\"params\": {{\"rc_network\": \"{path}\"}}`; edit it as you like.")
     print("  p vs parent: under 0.05, the rung earned its extra node over the one it "
-          "extends (a likelihood-ratio test). white: under 0.05, the one-step errors "
+          "extends (a likelihood-ratio test; approximate, since each child nests its parent "
+          "at a boundary and only the best eligible one is tested). white: under 0.05, the one-step errors "
           f"still follow a pattern over {ladder.WHITENESS_HOURS:g} h that the network "
           "misses (Ljung–Box). RMSE: forecast error on dev, an hour and a day ahead.")
 
@@ -291,11 +304,48 @@ def _failed_notes(selection) -> list[str]:
             for step in selection.steps if step.failed]
 
 
-def _selection_notes(selection) -> list[str]:
-    """The extensions left out: a failed fit, or a mode the data cannot place."""
-    return _failed_notes(selection) + [f"Not selected from {step.parent}: {', '.join(step.unidentified)} — each adds "
-            "a mode this record does not place (an infinite error bar, or slower than "
-            "the record is long)." for step in selection.steps if step.unidentified]
+def _tau_text(tau: float, se: Optional[float]) -> str:
+    return f"{tau:.3g} h ± {'inf' if se is None else f'{se:.2g}'}"
+
+
+def _step_headline(step: dict) -> str:
+    """Which rule ended or passed one step of the ladder."""
+    test = step["test"]
+    if test is None:
+        return (f"From {step['parent']}: stopped, no child is eligible, so no "
+                "likelihood-ratio test was applied.")
+    verdict = "promoted" if test["promoted"] else "stopped"
+    return (f"From {step['parent']}: {verdict}; the best eligible child, {test['child']}, "
+            f"has p ≈ {_p_text(test['p_value_approx'])} against {test['threshold']:g} "
+            "(likelihood-ratio test).")
+
+
+def decision_lines(record: list[dict]) -> list[str]:
+    """`ladder.decision_record` as the card prints it: the same data the
+    `.decisions.json` file holds."""
+    lines = []
+    for step in record:
+        lines.append(_step_headline(step))
+        for child in step["children"]:
+            name = child["child"]
+            if child["fit"] == "failed":
+                lines.append(f"  {name}: fit failed (non-finite likelihood); not eligible.")
+                continue
+            lines.append(f"  {name}: log L {child['log_likelihood']:.1f}, "
+                         f"{child['n_params']} params, p ≈ {_p_text(child['p_value_approx'])} "
+                         f"vs {step['parent']}; "
+                         + ("eligible." if child["eligible"]
+                            else "not eligible: a zone adds an unresolved mode."))
+            for i, z in enumerate(child["zones"]):
+                taus = ", ".join(_tau_text(t, se) for t, se in
+                                 zip(z["time_constants_h"], z["time_constants_se_h"]))
+                lines.append(f"    zone {i + 1}: {z['status']}, {z['grid_h'] * 60:g} min grid "
+                             f"over {z['record_h']:.0f} h; time constants {taus}; unresolved "
+                             f"modes {z['unresolved']} (parent {z['parent_unresolved']})")
+                for v in z["violations"]:
+                    lines.append(f"      {_tau_text(v['tau_h'], v['se_h'])}: "
+                                 + ", ".join(v["rules"]))
+    return lines
 
 
 def _fit_notes(fit: Fit) -> list[str]:
