@@ -72,6 +72,13 @@ class _InfiniteGradient(torch.autograd.Function):
         return grad * torch.inf
 
 
+def test_a_nan_first_loss_stops_with_the_same_exception():
+    with pytest.raises(NonfiniteUpdate, match="training loss is nan at step 1"):
+        fit(Failing(bad_step=1, kind="nan"), torch.optim.Adam([torch.nn.Parameter(
+            torch.tensor(1.0))]), itertools.repeat({}), [{}], iters=EVALUATIONS,
+            device="cpu", progress=Progress("silent"))
+
+
 @pytest.mark.parametrize("kind, stage", [("nan", "training loss"), ("inf", "gradient norm")])
 def test_a_nonfinite_step_stops_before_the_update(kind, stage):
     problem = Failing(bad_step=3, kind=kind)

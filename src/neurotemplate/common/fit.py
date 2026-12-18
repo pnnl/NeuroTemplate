@@ -115,9 +115,9 @@ def fit(problem, optimizer, train_batches: Iterator[dict], dev_batches: Iterable
         problem.train()
         output = problem(move_to_device(next(train_batches), device))
         loss = output["train_loss"]
+        _check_finite(loss.item(), "training loss", step)
         if scale is None:
             scale = _loss_scale(loss)
-        _check_finite(loss.item(), "training loss", step)
         optimizer.zero_grad()
         (loss / scale).backward()
         norm = torch.nn.utils.clip_grad_norm_(problem.parameters(), CLIP)
