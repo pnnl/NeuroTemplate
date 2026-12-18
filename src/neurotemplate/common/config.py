@@ -148,12 +148,17 @@ def time_microseconds(value: Time, name: str) -> Fraction:
                for amount, unit in re.findall(_TIME_PART, value))
 
 
+def timestep_microseconds(steps_per_hour: float) -> Fraction:
+    """The data's timestep in microseconds, exactly as `time_steps` reads it."""
+    return Fraction(3_600_000_000) / Fraction(steps_per_hour).limit_denominator(10**9)
+
+
 def time_steps(value: Time, steps_per_hour: Optional[float], name: str) -> int:
     """`value` in steps of the data, or a refusal when it is not a whole number of them."""
     if steps_per_hour is None:
         raise ConfigError(f"{name} ({value}) can only be read as steps once the data has "
                           "set the timestep (`steps_per_hour`).")
-    timestep = Fraction(3_600_000_000) / Fraction(steps_per_hour).limit_denominator(10**9)
+    timestep = timestep_microseconds(steps_per_hour)
     steps = time_microseconds(value, name) / timestep
     if steps.denominator != 1:
         raise ConfigError(f"{name} ({value}) is not a whole number of the data's "

@@ -1,11 +1,13 @@
 import json
 import re
 import warnings
+from fractions import Fraction
 from pathlib import Path
 from typing import Optional, TypedDict
 
 import pandas as pd
 import torch
+from neurotemplate.common.config import ConfigError, timestep_microseconds
 from neurotemplate.common.data_file import TIME_NAMES, load_data_file
 
 from neurotemplate._typing import beartype
@@ -171,10 +173,25 @@ def _warn_timestamp_overlap(
         )
 
 
-def load_split(paths: list[str], name: str) -> tuple[list[pd.DataFrame], float]:
+def check_timestep(seconds: float, steps_per_hour: Optional[float], where: str) -> None:
+    """Refuse a timestep other than the model's, to the microsecond a config's times
+    resolve (`time_steps`). Nothing is resampled here: that is data preparation's job."""
+    if steps_per_hour is None:
+        raise ConfigError(f"{where}: the model records no timestep (`steps_per_hour`) "
+                          "to check the data against.")
+    expected = timestep_microseconds(steps_per_hour)
+    if round(Fraction(seconds) * 1_000_000) != round(expected):
+        raise ValueError(f"{where}: rows are {seconds:g} s apart, but the model was trained "
+                         f"on {float(expected) / 1e6:g} s steps. Resample the data in data "
+                         "preparation, or use a model trained at this timestep.")
+
+
+def load_split(paths: list[str], name: str, steps_per_hour: Optional[float] = None,
+               run_id: Optional[str] = None) -> tuple[list[pd.DataFrame], float]:
     """Read every CSV in `paths` and return (dfs, shared_freq_seconds).
 
-    Each file must have the same sampling frequency. Returns a list of one df for
+    Each file must have the same sampling frequency, and, given the trained
+    model's `steps_per_hour`, that model's timestep. Returns a list of one df for
     the single-path case so callers always iterate. Whether a column may hold a gap
     depends on who reads it: see `check_complete`.
     """
@@ -193,6 +210,9 @@ def load_split(paths: list[str], name: str) -> tuple[list[pd.DataFrame], float]:
                 f"from the working directory, {Path.cwd()}).{there}"
             )
         df, f = get_data(path)
+        if steps_per_hour is not None:
+            run = f"run {run_id}, " if run_id else ""
+            check_timestep(f, steps_per_hour, f"{run}{name}[{i}] ({path})")
         if freq is None:
             freq = f
         elif f != freq:
@@ -219,12 +239,14 @@ def get_data_splits(cfg) -> tuple[
     """Load train/dev/test CSVs (one or many per split, as `data.yaml` lists them) and
     validate. Returns three lists of dataframes (length >= 1) plus the shared sampling
     frequency. Downstream code iterates the lists so the single-file case requires no
-    special handling.
+    special handling. Once `cfg.steps_per_hour` is set (a control run reads it from its
+    surrogate) every file must have that timestep.
     """
     data_file = load_data_file(cfg.data_file)
-    train_dfs, train_freq = load_split(data_file.train, "train")
-    dev_dfs, dev_freq = load_split(data_file.dev, "dev")
-    test_dfs, test_freq = load_split(data_file.test, "test")
+    steps_per_hour, run_id = cfg.steps_per_hour, getattr(cfg, "sysid_run_id", None)
+    train_dfs, train_freq = load_split(data_file.train, "train", steps_per_hour, run_id)
+    dev_dfs, dev_freq = load_split(data_file.dev, "dev", steps_per_hour, run_id)
+    test_dfs, test_freq = load_split(data_file.test, "test", steps_per_hour, run_id)
 
     if train_freq != dev_freq:
         raise ValueError(f"Train freq != dev freq: {train_freq} vs {dev_freq}")

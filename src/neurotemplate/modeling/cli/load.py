@@ -107,7 +107,7 @@ def main() -> None:
 
     test_results, raw_dfs = evaluate_trained(
         cfg, dyn_sys, data_paths, norm_stats, nm_mapping,
-        synth_cfg, plot_run_dir,
+        synth_cfg, plot_run_dir, args.run_id,
     )
 
     print(f"Normalized RMSE: {test_results.normalized_rmse:.4f}")

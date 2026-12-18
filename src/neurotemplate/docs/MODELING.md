@@ -377,6 +377,10 @@ belongs in your prep script.
 nt model load --run_id <run> --data data/next_week.csv
 ```
 
+Each file must have the timestep the run trained at; one on another grid is
+refused, naming the file and both spacings. The same holds for the splits a
+control run reads. Resample in your prep script.
+
 From Python, each command is one call, and a training call opens and closes
 its own MLflow run:
 

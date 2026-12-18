@@ -109,6 +109,11 @@ which carried the exporting machine's file paths.
 
 ## Checked before anything is written
 
+- **The timestep.** Every file is read on the timestep the model trained at.
+  A file on another grid is refused, naming the run, the file and both
+  spacings; resample it in your prep script. `model.json` states the
+  model's timestep, and a `timestep_seconds` given to `export_model` must
+  agree with it.
 - **A model** is rolled out over every row of `--data`, a held-out split,
   once by the trained system and once by the staged package through its
   own runtime. For C, that means the generated code, compiled. The export

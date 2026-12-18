@@ -23,7 +23,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from neurotemplate.common.data_utils import get_data
+from neurotemplate.common.data_utils import load_split
 from neurotemplate.control.load import load_trained_policy
 from neurotemplate.control.windows import load_control_splits
 from neurotemplate.export.dynamics import export_model
@@ -83,11 +83,11 @@ def model_main() -> None:
     # Export and verification run on the CPU, whatever this machine has.
     dyn_sys, cfg, nm_mapping, norm_stats = load_trained_dynamics(
         args.run_id, run_dir=args.run_dir, device="cpu")
-    frame, timestep_seconds = get_data(args.data)
+    [frame], _ = load_split([args.data], "--data", cfg.steps_per_hour, args.run_id)
 
     result = export_model(
         dyn_sys=dyn_sys, cfg=cfg, nm_mapping=nm_mapping, norm_stats=norm_stats,
-        frame=frame, timestep_seconds=timestep_seconds, run_id=args.run_id,
+        frame=frame, run_id=args.run_id,
         out_dir=Path(args.out),
         description=args.description, graph_format=args.graph_format,
         exporter=args.exporter, fixture_steps=args.fixture_steps,
@@ -118,11 +118,9 @@ def policy_main() -> None:
         # model/, verified on the control run's own test split.
         dyn_sys, sysid_cfg, _, _ = load_trained_dynamics(
             cfg.sysid_run_id, run_dir=cfg.run_dir, device="cpu")
-        frame = test_dfs[0]
         model = export_model(
             dyn_sys=dyn_sys, cfg=sysid_cfg, nm_mapping=nm_mapping, norm_stats=norm_stats,
-            frame=frame, timestep_seconds=(frame.index[1] - frame.index[0]).total_seconds(),
-            run_id=cfg.sysid_run_id, out_dir=Path(args.out), graph_format="torch",
+            frame=test_dfs[0], run_id=cfg.sysid_run_id, out_dir=Path(args.out), graph_format="torch",
             exporter=args.exporter)
         print(f"exported its surrogate, run {cfg.sysid_run_id}, as torch programs: "
               f"verified {model.steps_verified} open-loop steps")

@@ -128,7 +128,7 @@ def split(mapping) -> tuple[pd.DataFrame, dict]:
 
 
 def export(tmp_path, cfg, mapping, block_spec=None, heads=None, exporter="legacy",
-           **options):
+           timestep_seconds=300.0, **options):
     frame, stats = split(mapping)
     torch.manual_seed(0)
     head_stack = HeadStack(heads, mapping["Y"]) if heads else None
@@ -136,7 +136,7 @@ def export(tmp_path, cfg, mapping, block_spec=None, heads=None, exporter="legacy
                            block_spec=block_spec)
     return export_model(
         dyn_sys=dyn_sys, cfg=cfg, nm_mapping=mapping, norm_stats=stats,
-        frame=frame, timestep_seconds=300.0, run_id="0" * 32,
+        frame=frame, timestep_seconds=timestep_seconds, run_id="0" * 32,
         out_dir=tmp_path / "pkg", exporter=exporter, **options,
     )
 
@@ -420,9 +420,12 @@ def test_an_mpc_run_exports_a_planner_beside_its_surrogate(tmp_path):
                       cl_system=None, cfg=cfg, sysid_cfg=sysid_cfg, nm_mapping=nm,
                       norm_stats=ns, test_dfs=[s["frame"]], run_id="0" * 32,
                       out_dir=tmp_path / "pkg", graph_format="torch")
-    export_model(dyn_sys=dyn_sys, cfg=sysid_cfg, nm_mapping=nm, norm_stats=ns,
-                 frame=s["plant"], timestep_seconds=300.0, run_id="1" * 32,
-                 out_dir=tmp_path / "pkg", graph_format="torch")
+    surrogate = dict(dyn_sys=dyn_sys, cfg=sysid_cfg, nm_mapping=nm, norm_stats=ns,
+                     run_id="1" * 32, out_dir=tmp_path / "pkg", graph_format="torch")
+    # The embedded surrogate is held to its own timestep too.
+    with pytest.raises(ValueError, match="the frame: rows are 900 s"):
+        export_model(frame=s["plant"].iloc[::3], **surrogate)
+    export_model(frame=s["plant"], **surrogate)
     mpc = build_controller(cfg, sysid_cfg, nm, ns, plant)
     result = export_policy(
         policy_node=mpc, cl_system=build_closed_loop(plant, mpc, cfg, sysid_cfg),

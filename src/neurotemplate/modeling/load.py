@@ -185,8 +185,9 @@ def load_trained_dynamics(
 def evaluate_trained(cfg, dyn_sys, data_paths: list[str], norm_stats: dict,
                      nm_mapping: dict[str, list[str]],
                      synth_cfg: Optional[SynthSpec],
-                     plot_dir: Optional[Path]):
-    """Evaluate a loaded model on `data_paths`: one split, one or more CSVs.
+                     plot_dir: Optional[Path], run_id: str):
+    """Evaluate run `run_id`'s loaded model on `data_paths`: one split, one or more
+    CSVs, each on the timestep the model trained at.
 
     The model normalises with the run's own `norm_stats`, never stats fitted
     to this data: it only reads inputs in the scaling it trained under.
@@ -194,7 +195,7 @@ def evaluate_trained(cfg, dyn_sys, data_paths: list[str], norm_stats: dict,
     Returns (test_results, raw_dfs). `raw_dfs` is always a list (length >= 1)
     of dataframes — callers needing a row count sum lengths across the list.
     """
-    raw_dfs, freq_s = load_split(data_paths, "--data")
+    raw_dfs, freq_s = load_split(data_paths, "--data", cfg.steps_per_hour, run_id)
     check_complete(raw_dfs, [c for role in ("Y", "U", "D") for c in nm_mapping[role]], "--data")
     test_results = evaluate_and_plot(
         cfg=cfg, dyn_sys=dyn_sys,
@@ -231,5 +232,5 @@ def evaluate_run(
                  if physics_checks and hasattr(hooks, "synth_cfg") else None)
     cfg.plot = plot_dir is not None
     test_results, _ = evaluate_trained(cfg, dyn_sys, data_paths, norm_stats,
-                                       nm_mapping, synth_cfg, plot_dir)
+                                       nm_mapping, synth_cfg, plot_dir, run_id)
     return test_results
