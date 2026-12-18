@@ -213,6 +213,17 @@ gives the steps the test windows' solves took and how often one hit the cap; a c
 still improving. A deadline belongs to deployment: the exported `Policy.act(..., time_s=)` stops planning
 at it.
 
+Only a finite objective scores a plan. A window whose objective is NaN or infinite at every step has
+failed: it issues no command (NaN in the rollout; the reportcard counts these), never its unscored start,
+and its batch-mates plan as they would alone. A window that went nonfinite after a finite plan commands
+that earlier plan, and the reportcard says how often. Exported, `Policy.act` raises `PlanFailed`;
+`Policy.act_batch` returns NaN for a failed window, and `Policy.status` gives each window's
+`patience`, `max_iters`, `deadline` or `failed` (`Policy.diverged` the earlier-plan case). `nt control gap`
+leaves out a window no start scored finitely and says how many.
+
+Training stops at a NaN or infinite training loss or gradient before the update, naming the step, with the
+weights from the step before (`NonfiniteUpdate`). A nonfinite dev loss, -inf included, is never kept as best.
+
 A trained policy is one forward pass per step and MPC is a solve, so the choice is compute against what
 `nt control gap` says a policy leaves on the table. Both are scored the same way, and both export (MPC with
 `--format torch`, see [EXPORT.md](EXPORT.md)).
