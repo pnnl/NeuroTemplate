@@ -18,6 +18,7 @@ import argparse
 import json
 import math
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -119,6 +120,11 @@ def ladder_main() -> None:
     flags.add_argument("--candidate", type=str, action="append", default=[],
                        help="A JSON file holding a network declaration of your own, fitted "
                             "and compared beside the ladder's rungs (repeatable).")
+    flags.add_argument("--starts", type=int, default=1,
+                       help="Refit every rung from this many perturbed starts (seeded, saved "
+                            "in the decisions file) and report whether they agree. A "
+                            "diagnostic: the selection and params stand. Costs that many "
+                            "times the fits. Default 1: agreement unknown.")
     flags.add_argument("-v", "--verbose", action="store_true",
                        help="The full card: every rung's fit, dev RMSE and the notes on "
                             "it. Without it, the chosen network and the file it wrote. "
@@ -152,14 +158,28 @@ def ladder_main() -> None:
     # A candidate is there to be compared, which only the full card does.
     verbose = args.verbose or bool(candidates)
 
+    if args.starts < 1:
+        raise SystemExit(f"--starts must be at least 1; got {args.starts}.")
     cache: dict[tuple[str, str], Fit] = {}
+
+    def train_series(zone: ThermalZone, network) -> list[nw.Series]:
+        return [zone.series(raw, network, every, coarse_h) for raw in train_raws]
 
     def fit_zone(zone: ThermalZone, network, start) -> Fit:
         key = (zone.block, network.name)
         if key not in cache:
-            data = [zone.series(raw, network, every, coarse_h) for raw in train_raws]
-            cache[key] = nw.fit(network, data, start)
+            cache[key] = nw.fit(network, train_series(zone, network), start)
         return cache[key]
+
+    def multistarts(zone: ThermalZone, selection) -> dict[str, nw.Multistart]:
+        """Each rung refitted from `--starts` starts around the one the ladder used."""
+        out = {}
+        for name, (fit,) in selection.fits.items():
+            parent = selection.parents.get(name)
+            start = selection.fits[parent][0].values if parent else None
+            out[name] = nw.multistart(fit.network, train_series(zone, fit.network),
+                                      nw.perturbed_starts(fit.network, start, args.starts))
+        return out
 
     def fit_rung_for(group: list[ThermalZone]):
         def fit_rung(rung: Rung, parents: Optional[list[Fit]]):
@@ -202,13 +222,17 @@ def ladder_main() -> None:
         if skipped:
             skipped_blocks.append(zone.block)
         record = ladder.decision_record(selection)
+        starts = multistarts(zone, selection) if args.starts > 1 else {}
         (out_dir / f"{zone.block}.decisions.json").write_text(json.dumps(
             {"block": zone.block, "zone": zone.zone, "chosen": selection.chosen,
-             "fit_grid_h": coarse_h, "forecast_grid_h": fine_h, "steps": record},
+             "fit_grid_h": coarse_h, "forecast_grid_h": fine_h, "steps": record,
+             "multistart": {name: m.record() for name, m in starts.items()} or None},
             indent=2, ensure_ascii=False))
         if verbose:
             _print_ladder_card(zone, selection, record, candidate_fits, dev_raws, every,
                                coarse_h, fine_h, len(train_raws), None if skipped else path)
+            for line in _agreement_lines(starts):
+                print(f"  {line}")
         elif skipped:
             print(f"{zone.zone}: {SKIPPED}")
         else:
@@ -304,6 +328,22 @@ def _failed_notes(selection) -> list[str]:
             for step in selection.steps if step.failed]
 
 
+def _agreement_lines(starts: dict[str, nw.Multistart]) -> list[str]:
+    """Whether each rung's fits from several starts reach one likelihood."""
+    if not starts:
+        return ["Agreement across starts: unknown (one start per fit; --starts N checks it)."]
+    lines = []
+    for name, m in starts.items():
+        ends = ", ".join(f"{n} {t}" for t, n in Counter(
+            f.termination for f in m.valid).items())
+        verdict = {None: "unknown (under two finite fits)", True: "agree",
+                   False: "DISAGREE: no one answer"}[m.agree]
+        best = "" if m.best is None else f", best log L {m.best.log_likelihood:.1f}"
+        lines.append(f"{name}: {len(m.valid)}/{len(m.starts)} starts finite ({ends}){best}, "
+                     f"spread {m.spread:.2f} against {m.tolerance:g}: {verdict}.")
+    return lines
+
+
 def _tau_text(tau: float, se: Optional[float]) -> str:
     return f"{tau:.3g} h ± {'inf' if se is None else f'{se:.2g}'}"
 
@@ -375,7 +415,8 @@ def _fit_notes(fit: Fit) -> list[str]:
             if abs(r) > 0.95:
                 notes.append(f"{names[i]} and {names[j]} move together (r = {r:+.2f}).")
     if not fit.converged:
-        notes.append("The fit stopped at its iteration cap before converging.")
+        notes.append(f"The fit stopped at its {fit.termination} after {fit.n_iter} iterations "
+                     f"(largest gradient {fit.grad_norm:.2g}), before converging.")
     return notes
 
 

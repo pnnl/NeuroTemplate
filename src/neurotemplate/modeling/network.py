@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 import torch
@@ -414,11 +414,21 @@ class Fit:
     taus_se_h: list[float]
     #: One-step innovations per series, for the whiteness check.
     innovations: list[torch.Tensor]
+    #: The optimizer stopped on a tolerance, not a cap: a local stop only. It
+    #: says nothing of whether another start lands on the same answer (see
+    #: `multistart`).
     converged: bool
     #: Hours of record the fit saw, summed over its series.
     record_h: float
     #: The sampling step the fit saw, in hours.
     step_h: float = 0.0
+    #: Why the optimizer stopped: one of `LOCAL_STOPS`, or "iteration cap" or
+    #: "evaluation cap" when it ran out first.
+    termination: str = "gradient tolerance"
+    n_iter: int = 0
+    #: The largest gradient component of −log L at the end, in the optimizer's
+    #: coordinates (what its gradient tolerance tests); infinite if not finite.
+    grad_norm: float = math.nan
 
     @property
     def bic(self) -> float:
@@ -474,6 +484,9 @@ class FitFailed(ValueError):
 #: way) where the matrix exponential overflows. Near any sensible value the
 #: map is the identity.
 LOG_LIMIT = 25.0
+TOLERANCE_GRAD = 1e-6
+#: The optimizer's own stops, short of its caps.
+LOCAL_STOPS = ("gradient tolerance", "small change")
 
 
 def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] = None,
@@ -495,9 +508,10 @@ def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] 
     def squash(t):
         return torch.cat([LOG_LIMIT * torch.tanh(t[:k] / LOG_LIMIT), t[k:]])
 
-    optimizer = torch.optim.LBFGS([raw], lr=1, max_iter=max_iter, tolerance_grad=1e-6,
-                                  tolerance_change=1e-9, history_size=20,
-                                  line_search_fn="strong_wolfe")
+    max_eval = max_iter * 5 // 4
+    optimizer = torch.optim.LBFGS([raw], lr=1, max_iter=max_iter, max_eval=max_eval,
+                                  tolerance_grad=TOLERANCE_GRAD, tolerance_change=1e-9,
+                                  history_size=20, line_search_fn="strong_wolfe")
 
     def closure():
         optimizer.zero_grad()
@@ -520,15 +534,110 @@ def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] 
         return loss
 
     optimizer.step(closure)
-    converged = optimizer.state[raw]["n_iter"] < max_iter
+    state = optimizer.state[raw]
+    closure()  # the end point's gradient, for the record
+    grad_norm = math.inf if raw.grad is None else float(raw.grad.abs().max())
+    if state["n_iter"] >= max_iter:
+        termination = "iteration cap"
+    elif state["func_evals"] >= max_eval:
+        termination = "evaluation cap"
+    elif grad_norm <= TOLERANCE_GRAD:
+        termination = "gradient tolerance"
+    else:
+        termination = "small change"
     theta = squash(raw).detach()
     if not torch.isfinite(theta).all():
         raise FitFailed(f"{network.name}: the fit ran into non-finite values")
     try:
-        return summarize(network, theta, data, converged)
+        result = summarize(network, theta, data, termination in LOCAL_STOPS)
     except torch.linalg.LinAlgError:
         raise FitFailed(f"{network.name}: the likelihood's curvature is not finite "
                         "at the fit") from None
+    return replace(result, termination=termination, n_iter=int(state["n_iter"]),
+                   grad_norm=grad_norm)
+
+
+# ── Agreement across starts ─────────────────────────────────────
+
+#: Starts whose best and worst log-likelihoods differ by more than this have
+#: not found one answer.
+SPREAD_TOLERANCE = 1.0
+
+
+def perturbed_starts(network: Network, start: Optional[dict[str, float]], n: int,
+                     scale: float = 1e-3, seed: int = 0) -> list[dict[str, float]]:
+    """`start` (over `default_start`), then `n − 1` copies with every value
+    multiplied by `exp(scale · z)`, z standard normal drawn from `seed`."""
+    base = default_start(network)
+    base.update({k: v for k, v in (start or {}).items() if k in base})
+    g = torch.Generator().manual_seed(seed)
+    starts = [base]
+    for _ in range(n - 1):
+        z = torch.randn(len(base), generator=g, dtype=DTYPE)
+        starts.append({k: v * math.exp(scale * float(zi)) for (k, v), zi in zip(base.items(), z)})
+    return starts
+
+
+@dataclass
+class Multistart:
+    """One network fitted from each of several saved starts. Diagnostic: the
+    ladder's own fit stands; `best` is reported, not substituted."""
+
+    network: Network
+    starts: list[dict[str, float]]
+    fits: list[Optional[Fit]]         # None where the fit failed (non-finite)
+    threads: int                      # torch's CPU threads during the fits
+    tolerance: float = SPREAD_TOLERANCE
+
+    @property
+    def valid(self) -> list[Fit]:
+        return [f for f in self.fits if f is not None]
+
+    @property
+    def best(self) -> Optional[Fit]:
+        return max(self.valid, key=lambda f: f.log_likelihood, default=None)
+
+    @property
+    def spread(self) -> float:
+        """Best minus worst log-likelihood over the valid fits."""
+        values = [f.log_likelihood for f in self.valid]
+        return max(values) - min(values) if values else math.nan
+
+    @property
+    def agree(self) -> Optional[bool]:
+        """Whether the valid fits reach one likelihood; None (unknown) with
+        fewer than two."""
+        return None if len(self.valid) < 2 else self.spread <= self.tolerance
+
+    def record(self) -> dict:
+        """JSON-ready: the verdict, and each start with how its fit ended."""
+        def number(x):
+            return None if not math.isfinite(x) else x
+        return {"network": self.network.name, "threads": self.threads,
+                "tolerance": self.tolerance, "agree": self.agree,
+                "spread": number(self.spread),
+                "best_log_likelihood": None if self.best is None else self.best.log_likelihood,
+                "starts": [{"start": start, "finite": f is not None} | ({} if f is None else {
+                    "termination": f.termination, "objective": -f.log_likelihood,
+                    "grad_norm": number(f.grad_norm), "n_iter": f.n_iter,
+                    "at_limit": at_limit(f)}) for start, f in zip(self.starts, self.fits)]}
+
+
+def multistart(network: Network, data: list[Series], starts: list[dict[str, float]],
+               max_iter: int = 300, tolerance: float = SPREAD_TOLERANCE) -> Multistart:
+    """`network` fitted from each start; warns when the fits disagree."""
+    fits = []
+    for start in starts:
+        try:
+            fits.append(fit(network, data, start, max_iter))
+        except FitFailed:
+            fits.append(None)
+    result = Multistart(network, starts, fits, torch.get_num_threads(), tolerance)
+    if result.agree is False:
+        warnings.warn(f"{network.name}: {len(result.valid)} starts reach log-likelihoods "
+                      f"{result.spread:.1f} apart (> {tolerance:g}): each stopped locally, "
+                      "but they found no one answer.", stacklevel=2)
+    return result
 
 
 #: A log-parameter within this of `LOG_LIMIT` has run off to zero or infinity

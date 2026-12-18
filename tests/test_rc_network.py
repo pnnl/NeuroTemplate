@@ -558,11 +558,11 @@ def test_apples_gpu_is_known_to_lack_float64():
 
 # ── The ladder's decision record (ticket 18) ─────────────────────
 
-def _fit_stub(ll, n_params, modes, converged=True):
+def _fit_stub(ll, n_params, modes):
     """A fit on 100 h of 30 min steps; `modes` is [(tau_h, se_h)]."""
     net = Rung().network((HEAT,), None, (), {HEAT: 1.0})
     return nw.Fit(net, {}, ll, 200, n_params, {}, torch.zeros(0, 0), [t for t, _ in modes],
-                  [se for _, se in modes], [], converged, 100.0, DT_H)
+                  [se for _, se in modes], [], True, 100.0, DT_H)
 
 
 RESOLVED = (2.0, 0.1)
@@ -630,3 +630,53 @@ def test_a_mode_the_parent_already_left_unresolved_does_not_bar_a_child():
     eligible = {c["child"]: c["eligible"] for c in record[0]["children"]}
     assert eligible == {"TiTm": True, "TiTe": False}
     assert "unresolved modes 1 (parent 1)" in text and "unresolved modes 2 (parent 1)" in text
+
+
+# ── Termination and agreement across starts (ticket 19) ─────────
+
+def _ti_series(steps=300):
+    net = Rung().network((HEAT,), None, (), {HEAT: 1.0})
+    return net, _simulate(net, _truth(net), steps=steps, seed=3)
+
+
+def test_a_capped_run_reports_the_cap_not_convergence():
+    net, series = _ti_series()
+    fit = nw.fit(net, [series], max_iter=5)
+    assert (fit.termination, fit.n_iter, fit.converged) == ("iteration cap", 5, False)
+    assert math.isfinite(fit.grad_norm) and fit.grad_norm > nw.TOLERANCE_GRAD
+    # Line searches spend evaluations: the evaluation cap can come first.
+    assert nw.fit(net, [series], max_iter=2).termination == "evaluation cap"
+
+
+def test_a_well_resolved_fit_agrees_across_saved_starts():
+    net, series = _ti_series()
+    starts = nw.perturbed_starts(net, None, 3, seed=1)
+    assert starts == nw.perturbed_starts(net, None, 3, seed=1) and starts[1] != starts[0]
+    result = nw.multistart(net, [series], starts)
+    assert result.agree is True and result.spread < 1e-3
+    assert all(f.termination in nw.LOCAL_STOPS for f in result.fits)
+    record = result.record()
+    assert record["agree"] is True and record["starts"][1]["start"] == starts[1]
+    assert {"termination", "objective", "grad_norm", "n_iter", "at_limit"} <= set(record["starts"][0])
+
+
+def test_a_nonfinite_fit_is_a_failed_start_and_one_start_is_unknown():
+    net, series = _ti_series()
+    series.y[50] = math.nan
+    result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 2))
+    assert result.fits == [None, None] and result.agree is None and result.best is None
+    assert result.record()["starts"][0] == {"start": result.starts[0], "finite": False}
+    net, series = _ti_series()
+    assert nw.multistart(net, [series], nw.perturbed_starts(net, None, 1)).agree is None
+
+
+def test_local_stops_at_different_likelihoods_disagree_with_a_warning(monkeypatch):
+    """Each start stops on a tolerance, as at 5 min on the May record, yet
+    they land more than a likelihood unit apart."""
+    net, series = _ti_series()
+    ends = iter([7805.7, 4779.1, 8345.4])
+    monkeypatch.setattr(nw, "fit", lambda *args: _fit_stub(next(ends), 5, [RESOLVED]))
+    with pytest.warns(UserWarning, match=r"3 starts reach log-likelihoods 3566.3 apart"):
+        result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 3))
+    assert result.agree is False and result.best.log_likelihood == 8345.4
+    assert all(f.converged for f in result.fits)

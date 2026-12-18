@@ -262,7 +262,8 @@ def decision_record(selection: Selection, p_stop: float = P_STOP) -> list[dict]:
 def _zone_record(child: Fit, parent: Fit) -> dict:
     def hours(x):  # JSON has no infinity
         return None if math.isinf(x) else x
-    return {"status": "converged" if child.converged else "iteration cap",
+    return {"status": child.termination, "n_iter": child.n_iter,
+            "grad_norm": child.grad_norm if math.isfinite(child.grad_norm) else None,
             "grid_h": child.step_h, "record_h": child.record_h,
             "time_constants_h": child.taus_h,
             "time_constants_se_h": [hours(se) for se in child.taus_se_h],
