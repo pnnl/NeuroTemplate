@@ -68,6 +68,16 @@ policy_window: {}
 # --set without restating the table.
 losses: {}
 gains: {}
+# Which timing rule the objective follows (`nt docs control`, "When each column
+# applies"). 2: a price is held over the step starting at its row, and a
+# `first_difference` charges the first command against the last one applied. 1:
+# the rule before versioning, which every run logged without this key reloads
+# as.
+objective_version: 2
+# The unit `power` is in, W, kW or MW: what converts it to a tariff's kWh for a
+# `signed` term and the reported bill.
+# null: undeclared, and nothing is converted.
+power_unit: null
 
 # ---- Policy Network ----------------------------------------------------------
 # Network family (see control.policy.policy_catalog). "linear" ignores

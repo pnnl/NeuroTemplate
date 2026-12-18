@@ -54,6 +54,67 @@ record. The objective just names it. The policy reads it if its window lists it;
 never does. Dividing it for the policy is by its target's stats if it bounds a Y column, and
 otherwise by `reference_scale`, set from its largest magnitude and printed unless you set it.
 
+## When each column applies: `objective_version`
+
+Scored step k is the interval from row `t` to row `t + 1`. The objective, the report, the
+plots and an exported MPC all read it the same way:
+
+| Read at the step's start, row `t` | Read at its end, row `t + 1` |
+|---|---|
+| the command `U`, a price or any `weight`, a cap on `power`, the `D` a power hook reads | `Y`: temperatures and meters; a band compared with a `Y` target |
+
+A tariff is **start-held**: the price in row `t` is what energy costs over `[t, t + 1)`,
+and the meter at row `t + 1` measured that energy. A price recorded at the end of its
+interval is shifted back one row in your prep script, once. A forecast's `future` is
+unchanged: the policy sees the same rows it saw before.
+
+A `first_difference` charges the first planned command against the last one applied, so
+P commands give P differences and the mean divides by P. MPC applies only that first
+move, and it is now the move it pays for. A run whose objective has a difference keeps
+one applied command in its window (`hmax` is at least 2).
+
+`objective_version: 2` (the default) is this rule. `1` is the rule before versioning: each
+`D` and reference column was read at the end of the step, so a step was priced at the
+**next** step's price, and a difference was taken only inside the window (P − 1 of them, none
+over a one-step horizon, which version 1 now refuses). The version is logged with the run and
+written into an exported MPC's `policy.json`. A run or package recorded before versioning
+reloads as version 1 and scores as it did.
+
+**What to rerun.** A run with a time-varying tariff or weight, or a `first_difference` term,
+scored its cost on version 1. Report its cost again under version 2 to compare it with new
+runs; retrain or re-export it for its policy to follow the corrected price timing. Bands, and
+a constant price, score the same in both versions.
+
+## Signed power and units: `power_unit`, `signed`
+
+`power` is in the units of your meters or `power_metric`; declare them with `power_unit`
+(`W`, `kW` or `MW`). Meters whose names state different units, or a unit other than the
+declared one, are refused: the library converts nothing silently.
+
+A plain cost row `{column: power, norm: 1, weight: Tariff}` prices the **magnitude** of power,
+so exporting costs as much as importing. For a site that exports (solar, a battery), bill net
+power with its sign:
+
+```yaml
+power_unit: W
+losses:
+  bill: {column: power, norm: 1, weight: "Tariff [$/kWh]", signed: true}
+```
+
+A signed row converts power to kW, so it is a rate in the tariff's money per hour: 1,000 W at
+$0.20/kWh costs 0.20 per hour, and an export earns it. The rate times the window's hours is the
+bill. `signed` takes norm 1, a weight and no map or target; a power mean above 1 has no sign to
+keep. A negative tariff is allowed in a norm-1 row, never under a higher root.
+
+Training divides the loss by the magnitude of its first batch, or by 1 if that is zero, so a
+bill that starts negative, or a zone that starts in its band, still trains in the right direction.
+
+The report keeps the objective (mean rates) apart from the bill: `bill` integrates power in kW
+against each weight over the window, signed, whatever the objective's rows do. It also gives the
+lowest power and the share of steps below zero: for an import-only meter, a negative value
+is a surrogate error. Plots draw each meter raw, below zero too, beside the aggregate the
+objective prices, labelled by how it is made (sum of `power_channels`, or `power_metric`).
+
 ## What the policy reads: `policy_window`
 
 ```yaml
