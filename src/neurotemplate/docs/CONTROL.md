@@ -47,6 +47,15 @@ column on both sides is a tracked schedule. The reductions do not depend on
 the horizon, and terms are in physical units by default, so a gain is an
 exchange rate per °C or per W. Gains therefore do not port between plants.
 
+**`norm` is a power mean per window**, `(mean_t |h|^q)^(1/q)`, then averaged
+over the batch's windows. With `norm: 2`, a window whose two scored steps sit
+3 °C and 4 °C below the band scores √((3² + 4²)/2) = √12.5 ≈ 3.54 °C: not the
+raw 2-norm, 5, and not the mean, 3.5, that `norm: 1` gives. Being a mean, the
+value stays in the operand's units and does not grow with the window: a gain
+tuned on 48-step windows means the same on 96, where a raw 2-norm would grow
+by √2. A larger `norm` moves the value toward the window's worst step, 4 here,
+so at the same gain it weighs peaks more.
+
 The set of regulated outputs is derived from the `relu` and `nrelu` rows,
 and the reportcard scores bands and band changes against exactly those.
 

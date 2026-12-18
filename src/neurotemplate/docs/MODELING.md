@@ -70,6 +70,14 @@ start `dev_stride` apart, a whole horizon by default; test windows `test_stride`
 | `rc_network` | grey box | a thermal zone: a declared RC network, driven by a commanded input or another block's output, all physical |
 | `thermostat` | grey box | setpoints to heat: a tracker or latch with physical parameters, a block of its own |
 
+`nssm` and `lssm` give each history its own map. `fy` reads only the Y rows of the window,
+`fu` only the U rows, `fd` only the D rows, each at the lags `past` sets, and the step is
+their sum, plus the newest Y at `predicts: increment`. In `nssm` each map is a network, so
+the step is nonlinear in each history but has no cross terms: a command whose effect depends
+on the zone's state (a `u·y` product) cannot be expressed. In `lssm` each map is linear with
+a bias, so the step is a linear autoregressive model with exogenous inputs (ARX) over those
+lags, `Σ A_k y[t−k] + Σ B_k u[t−k] + Σ C_k d[t−k] + c`, in the model's normalised units.
+
 The black boxes are fully legitimate, particularly with gradient constraints (`grad_path`),
 and often fit best. Nothing bounds their long rollouts, so read the stability and physics
 sections of the reportcard before planning against one.
