@@ -111,6 +111,13 @@ def _verdict_section(results, balance: Optional[ObjectiveBalance],
         if capped > 0:
             lines.append(f"- ⚠️ {capped * 100:.0f}% of MPC solves stopped at "
                          f"the solver's `max_iters` ({arch['max_iters']}) rather than converging.")
+    if arch.get("failed_windows"):
+        lines.append(f"- ⚠️ {arch['failed_windows']} MPC window solve(s) found no finite "
+                     "objective: no command was issued there (NaN), so those windows' "
+                     "scores are NaN from that step.")
+    if arch.get("diverged_windows"):
+        lines.append(f"- {arch['diverged_windows']} MPC window solve(s) went nonfinite and "
+                     "commanded an earlier finite plan.")
     lines.append(f"\nEvery instrument's full output is in `{RESULTS_DIR}/` beside this card.")
     return _section("Verdict", "\n".join(lines))
 
@@ -257,6 +264,9 @@ def render_gap_report(plan, results, run_id: str) -> str:
     converged = ("every window stopped on patience" if plan.converged else
                  f"**some windows were still improving at the solver's `max_iters` "
                  f"({plan.steps})**, so the bar and the gap are understated")
+    if plan.failed:
+        converged += (f"; **{plan.failed} window(s) scored no finite objective from any "
+                      "start and are left out of both rows**")
     body = [
         f"The best plan is a free command per step through the same surrogate, bounds "
         f"and objective, knowing every step ahead ({plan.time_s:.0f} s, {plan.starts} "

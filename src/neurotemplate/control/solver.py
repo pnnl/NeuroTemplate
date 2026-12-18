@@ -14,10 +14,17 @@ stops on its own, as early stopping does: once `patience` steps pass
 without its objective improving by more than `rtol` of it. A stopped window
 holds its best plan while the rest go on; the solve ends when every window
 has stopped, or at `max_iters`. Every window ends at the best plan it saw.
+
+Only a finite objective scores a plan: a NaN or infinite one neither improves
+nor resets patience. A window that never scored finitely has failed (`FAILED`):
+its plan is the unscored start, and no command may be issued from it. A window
+whose objective went nonfinite after a finite one keeps that earlier plan, and
+`diverged` says so.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Callable
 
@@ -50,11 +57,31 @@ def share_of(u: torch.Tensor, umin: torch.Tensor, umax: torch.Tensor) -> torch.T
     return ((u - umin) / (umax - umin).clamp_min(1e-9)).clamp(0, 1)
 
 
+PATIENCE, MAX_ITERS, FAILED = "patience", "max_iters", "failed"
+
+
 @dataclass(frozen=True)
 class Solve:
     steps: int              # Adam steps taken
-    converged: bool         # every window stopped on patience, before max_iters
-    best: torch.Tensor      # each window's best objective, [batch]
+    status: list[str]       # per window: PATIENCE, MAX_ITERS or FAILED (no finite objective)
+    best: torch.Tensor      # each window's best finite objective, inf when FAILED, [batch]
+    diverged: torch.Tensor  # per window: kept an earlier plan after a nonfinite objective
+
+    @property
+    def converged(self) -> bool:
+        """Every window stopped on patience with a finite plan, before max_iters."""
+        return all(s == PATIENCE for s in self.status)
+
+    @property
+    def failed(self) -> torch.Tensor:
+        """Per window, [batch] bool: no plan scored finitely."""
+        return torch.tensor([s == FAILED for s in self.status], device=self.best.device)
+
+
+def window_status(best: torch.Tensor, stopped: torch.Tensor) -> list[str]:
+    """Each window's status from its best objective and whether patience stopped it."""
+    return [FAILED if not math.isfinite(b) else PATIENCE if halted else MAX_ITERS
+            for b, halted in zip(best.tolist(), stopped.tolist())]
 
 
 def solve(plan: SharePlan, window_objective: Callable[[], torch.Tensor], lr: float,
@@ -69,24 +96,26 @@ def solve(plan: SharePlan, window_objective: Callable[[], torch.Tensor], lr: flo
     best_share = share.detach().clone()
     wait = torch.zeros(n, dtype=torch.long, device=share.device)
     stopped = torch.zeros(n, dtype=torch.bool, device=share.device)
+    finite = torch.ones(n, dtype=torch.bool, device=share.device)
     steps = 0
     while True:
         plan.step = 0
         values = window_objective()
         with torch.no_grad():
             v = values.detach()
-            better = ~stopped & (v < best)
+            finite = torch.where(stopped, finite, torch.isfinite(v))
+            better = ~stopped & finite & (v < best)
             best = torch.where(better, v, best)
             best_share[better] = share[better]
-            improved = ~stopped & (torch.isinf(reference)
-                                   | (v < reference - rtol * reference.abs()))
+            improved = ~stopped & finite & (torch.isinf(reference)
+                                            | (v < reference - rtol * reference.abs()))
             reference = torch.where(improved, v, reference)
             wait = torch.where(improved, torch.zeros_like(wait), wait + 1)
             stopped |= wait >= patience
         if stopped.all() or steps == max_iters:
             break
         optimizer.zero_grad()
-        values.sum().backward()
+        values.sum().backward()   # windows share no weights: a NaN stays in its own rows
         optimizer.step()
         steps += 1
         with torch.no_grad():
@@ -94,4 +123,5 @@ def solve(plan: SharePlan, window_objective: Callable[[], torch.Tensor], lr: flo
             share[stopped] = best_share[stopped]
     with torch.no_grad():
         share.copy_(best_share)
-    return Solve(steps=steps, converged=bool(stopped.all()), best=best)
+    return Solve(steps=steps, status=window_status(best, stopped), best=best,
+                 diverged=~finite & torch.isfinite(best))

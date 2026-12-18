@@ -87,3 +87,31 @@ def test_mpc_refuses_a_band_that_crosses_its_bound_instead_of_commanding():
     cl = build_closed_loop(plant, build_controller(cfg, sysid_cfg, nm, ns, plant), cfg, sysid_cfg)
     with pytest.raises(InfeasibleBounds, match="crosses at step 0"):
         cl(dict(data))
+
+
+def test_an_mpc_window_with_no_finite_objective_issues_no_command():
+    """One window's objective is NaN at every solve: its command is NaN, never its
+    unscored start, and its batch-mates command what they would alone."""
+    future = {c: 4 for c in (LOW, HIGH, *make_nm_mapping()["D"])}
+    s = full_setup(future=future, policy="mpc", horizon=steps(4), solver={"max_iters": 20})
+    cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
+    _, plant = make_tracking_plant(sysid_cfg, nm)
+    data, _ = evaluation_windows(cfg, sysid_cfg, [s["frame"]], nm)
+    data = {key: x[:2] for key, x in data.items()}
+    _, _, hmax = horizons(cfg, sysid_cfg)
+
+    def first_commands(poison):
+        mpc = build_controller(cfg, sysid_cfg, nm, ns, plant)
+        if poison:
+            objective = mpc.callable.objective
+            mpc.callable.objective = lambda out: torch.where(
+                torch.arange(len(out["yn"])) == 1, torch.nan, objective(out))
+        cl = build_closed_loop(plant, mpc, cfg, sysid_cfg)
+        cl.nsteps = 1
+        with torch.no_grad():
+            return cl(dict(data))["U"][:, hmax - 1], mpc.callable
+
+    clean, _ = first_commands(False)
+    poisoned, mpc = first_commands(True)
+    assert torch.isnan(poisoned[1]).all() and mpc.failed == [1]
+    assert torch.equal(poisoned[0], clean[0])

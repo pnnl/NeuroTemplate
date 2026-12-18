@@ -13,7 +13,8 @@ The objective is not convex, so the plan is solved from several starts: the
 controller's own commands, which keep the plan no worse than
 the controller, and random ones. Each window keeps its best start. How far
 the starts land apart says how much one start would have understated the
-bar.
+bar. A start that never scores finitely cannot win; a window none of whose
+starts does is left out of both scores, and `failed` counts it.
 
 Read the policy against it:
 
@@ -56,6 +57,7 @@ class PlanResult:
     plan: ObjectiveBalance
     steps: int                     # Adam steps the solve took
     converged: bool                # every window stopped before solver's max_iters
+    failed: int                    # windows no start scored finitely, left out of both scores
     starts: int
     own_start_best: float          # share of windows the controller's start won
     start_spread: float            # median over windows of (worst − best) / |best| start
@@ -95,8 +97,6 @@ def plan_on_surrogate(cfg, sysid_cfg, cl_system, policy_node: Node, test_dfs: li
     steps = cfg.test_horizon_steps
     loss = build_control_loss(cfg, sysid_cfg, nm_mapping)
     window_objective = build_window_objective(cfg, sysid_cfg, nm_mapping)
-    with torch.no_grad():
-        policy_balance = objective_balance(loss, loss(policy_out))
 
     device = sysid_cfg.device
     umin, umax = control_box(cfg, nm_mapping, norm_stats, device)
@@ -122,22 +122,28 @@ def plan_on_surrogate(cfg, sysid_cfg, cl_system, policy_node: Node, test_dfs: li
     result = solve(plan, lambda: window_objective(loop(dict(batch))), cfg.solver["lr"],
                    cfg.solver["rtol"], cfg.solver["patience"], cfg.solver["max_iters"])
 
-    by_start = result.best.reshape(starts, windows)
-    winner = by_start.argmin(dim=0)
+    by_start = result.best.reshape(starts, windows)       # inf where a start failed
+    best, winner = by_start.min(dim=0)
+    keep = torch.isfinite(best)
+    if not keep.any():
+        raise RuntimeError("no start of any window scored a finite objective on the "
+                           "surrogate: there is no plan to compare the controller with.")
     best_share = plan.share.detach().reshape(starts, windows, steps, nu)[
         winner, torch.arange(windows, device=device)]
-    spread = ((by_start.max(dim=0).values - by_start.min(dim=0).values)
-              / by_start.min(dim=0).values.abs().clamp_min(1e-12))
+    worst = torch.where(torch.isfinite(by_start), by_start, best).max(dim=0).values
+    spread = (worst - best) / best.abs().clamp_min(1e-12)
 
-    final, _ = _plan_loop(SharePlan(umin, umax, best_share), cfg, sysid_cfg, nm_mapping,
-                          policy_node, plant, umin, umax, steps)
+    final, _ = _plan_loop(SharePlan(umin, umax, best_share[keep]), cfg, sysid_cfg,
+                          nm_mapping, policy_node, plant, umin, umax, steps)
     with torch.no_grad():
-        out = final(dict(data))
-    out["source_idx"] = source_idx
+        out = final({key: x[keep] for key, x in data.items()})
+        policy_balance = objective_balance(loss, loss(
+            {key: policy_out[key][keep] for key in ("yn", "U", "D", "R") if key in policy_out}))
+    out["source_idx"] = source_idx[keep.to(source_idx.device)]
     results = score_rollout(cfg, sysid_cfg, out, nm_mapping, norm_stats, eval_time_s=0.0)
     return PlanResult(results=results, out=out, policy=policy_balance,
                       plan=objective_balance(loss, loss(out)),
                       steps=result.steps, converged=result.converged,
-                      starts=starts,
-                      own_start_best=float((winner == 0).float().mean()),
-                      start_spread=float(spread.median()), time_s=tic() - t0)
+                      failed=int((~keep).sum()), starts=starts,
+                      own_start_best=float((winner[keep] == 0).float().mean()),
+                      start_spread=float(spread[keep].median()), time_s=tic() - t0)

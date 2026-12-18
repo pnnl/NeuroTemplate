@@ -452,3 +452,22 @@ def test_an_mpc_run_exports_a_planner_beside_its_surrogate(tmp_path):
     assert spec["mpc"]["horizon"] == 4 and spec["mpc"]["power"]
     assert not (result.out_dir / "policy" / "policy.pt2").exists()
     _assert_a_crossed_band_is_refused(result.out_dir / "policy")
+
+    # A window whose objective is NaN at every Adam step gets no command; its
+    # batch-mates plan as they would alone, and `act` refuses rather than issue one.
+    from neurotemplate.export.runtime import PlanFailed, read_windows
+    policy = Policy(result.out_dir / "policy")
+    windows = read_windows(result.out_dir / "policy" / "reference" / "inputs.csv",
+                           policy.inputs)
+    windows = {name: x[:2] for name, x in windows.items()}
+    clean = policy.act_batch(windows)
+    objective = policy._planner._objective
+    policy._planner._objective = lambda share, *args: torch.where(
+        torch.arange(len(share)) == 1, torch.nan, objective(share, *args))
+    poisoned = policy.act_batch(windows)
+    assert np.isnan(poisoned[1]).all() and np.array_equal(poisoned[0], clean[0])
+    assert policy.status[1] == "failed" and policy.status[0] != "failed"
+    single = {name: x[1] for name, x in windows.items()}
+    policy._planner._objective = lambda share, *args: objective(share, *args) * torch.nan
+    with pytest.raises(PlanFailed):
+        policy.act(**single)
