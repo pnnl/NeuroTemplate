@@ -208,22 +208,22 @@ def load_split(paths: list[str], name: str) -> tuple[list[pd.DataFrame], float]:
 
 def check_complete(dfs: list[pd.DataFrame], columns: list[str], name: str) -> None:
     """Refuse a value in a column the run reads that is not a finite float32: a NaN,
-    an infinity, text, or a number too large for the tensors it becomes. A column the
+    an infinity, text, a Boolean, or a number too large for the tensors it becomes. A column the
     run does not read may hold anything."""
     for i, df in enumerate(dfs):
+        source = f"{name}[{i}] {df.attrs.get('path', '')}".rstrip()
         for column in columns:
-            if pd.api.types.is_bool_dtype(df[column]):
+            if pd.api.types.is_bool_dtype(df[column]) and len(df):
                 raise ValueError(
-                    f"{name}[{i}] {df.attrs.get('path', '')}: column {column!r} holds True/False, "
-                    "which the run does not convert to numbers. Write it as 1/0 in the record.")
+                    f"{source}: column {column!r} holds True/False in all data rows, "
+                    f"starting at data row 1 ({df.index[0]}). Write it as 1/0 in the record.")
             numbers = pd.to_numeric(df[column], errors="coerce").to_numpy(dtype=np.float64)
             with np.errstate(over="ignore"):
                 bad = ~np.isfinite(numbers.astype(np.float32))
             if bad.any():
                 row = int(np.argmax(bad))
-                file = df.attrs.get("path", "")
                 raise ValueError(
-                    f"{name}[{i}] {file}: column {column!r} holds {df[column].iloc[row]!r} "
+                    f"{source}: column {column!r} holds {df[column].iloc[row]!r} "
                     f"at data row {row + 1} ({df.index[row]}), and {bad.sum()} such value(s) "
                     "in all. Every column the run reads must hold finite numbers within "
                     "float32 range (about ±3.4e38): repair the record, or stop reading "
