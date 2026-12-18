@@ -243,9 +243,11 @@ def _comfort_section(results) -> str:
     return _section("Comfort", "\n".join(body))
 
 
-def render_gap_report(plan, results, run_id: str) -> str:
+def render_gap_report(plan, run_id: str) -> str:
     """The controller beside the best open-loop plan on the same windows
-    (`control.plan`): a bar for any controller on this surrogate."""
+    (`control.plan`): a bar for any controller on this surrogate. Both rows score the
+    windows the plan retained."""
+    results = plan.policy_results
     names = [term.name for term in plan.policy.terms]
     by_name = [{term.name: term.value for term in balance.terms}
                for balance in (plan.policy, plan.plan)]
@@ -261,17 +263,26 @@ def render_gap_report(plan, results, run_id: str) -> str:
                     + [f"{scored.comfort_violation_rate * 100:.1f}%",
                        f"{scored.comfort_mean_exceedance:.4g}"]
                     + [f"{weighted[w]:.4g}" for w in cost])
-    converged = ("every window stopped on patience" if plan.converged else
-                 f"**some windows were still improving at the solver's `max_iters` "
-                 f"({plan.steps})**, so the bar and the gap are understated")
+    kept = plan.windows - plan.failed
+    notes = [f"Both rows score the same {kept} of {plan.windows} windows."]
     if plan.failed:
-        converged += (f"; **{plan.failed} window(s) scored no finite objective from any "
-                      "start and are left out of both rows**")
+        notes.append(f"**{plan.failed} window(s) scored no finite objective from any start** "
+                     "and are left out of both rows.")
+    if plan.failed_starts:
+        notes.append(f"{plan.failed_starts} of {plan.starts * plan.windows} starts never "
+                     "scored finitely.")
+    notes.append("Every winning plan stopped on patience." if not plan.capped else
+                 f"**{plan.capped} winning plan(s) stopped at the solver's `max_iters` "
+                 f"({plan.max_iters}) before patience**, so the bar may be understated.")
+    if plan.diverged:
+        notes.append(f"{plan.diverged} winning plan(s) went nonfinite and kept an earlier "
+                     "finite plan.")
     body = [
         f"The best plan is a free command per step through the same surrogate, bounds "
         f"and objective, knowing every step ahead ({plan.time_s:.0f} s, {plan.starts} "
-        f"start(s); {converged}). What it cannot do either, the surrogate does not make "
-        "pay.\n",
+        f"start(s), {plan.steps} Adam steps). What it cannot do either, the surrogate does "
+        "not make pay.\n",
+        "- " + "\n- ".join(notes) + "\n",
         "| " + " | ".join(head) + " |",
         "|" + "|".join(["---"] + ["---:"] * (len(head) - 1)) + "|",
     ] + ["| " + " | ".join(row) + " |" for row in rows]

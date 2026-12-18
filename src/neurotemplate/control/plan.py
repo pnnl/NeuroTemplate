@@ -45,7 +45,7 @@ from neurotemplate.control.pipeline import (
     ControlResults, evaluation_windows, score_rollout,
 )
 from neurotemplate.control.policy import control_box, with_control_bounds
-from neurotemplate.control.solver import SharePlan, share_of, solve
+from neurotemplate.control.solver import FAILED, MAX_ITERS, SharePlan, share_of, solve
 
 
 @dataclass(frozen=True)
@@ -53,15 +53,25 @@ class PlanResult:
     """The plan on the evaluation windows, beside the policy on the same ones."""
     results: ControlResults        # the plan's rollout, scored as the policy's is
     out: dict                      # ...and the rollout itself
+    policy_results: ControlResults  # the controller's rollout on the same windows
     policy: ObjectiveBalance       # the run's objective, per term
     plan: ObjectiveBalance
     steps: int                     # Adam steps the solve took
-    converged: bool                # every window stopped before solver's max_iters
-    failed: int                    # windows no start scored finitely, left out of both scores
+    max_iters: int                 # the solver's cap
+    windows: int                   # evaluation windows, retained or not
+    failed: int                    # windows no start scored finitely, left out of every row
+    failed_starts: int             # starts, over all windows, that never scored finitely
+    capped: int                    # retained windows whose winning start hit max_iters
+    diverged: int                  # retained windows whose winning start kept an earlier plan
     starts: int
     own_start_best: float          # share of windows the controller's start won
     start_spread: float            # median over windows of (worst − best) / |best| start
     time_s: float
+
+    @property
+    def converged(self) -> bool:
+        """Every retained window's winning start stopped on patience."""
+        return self.capped == 0
 
     @property
     def gap(self) -> float:
@@ -133,17 +143,29 @@ def plan_on_surrogate(cfg, sysid_cfg, cl_system, policy_node: Node, test_dfs: li
     worst = torch.where(torch.isfinite(by_start), by_start, best).max(dim=0).values
     spread = (worst - best) / best.abs().clamp_min(1e-12)
 
+    # The winning start's stop, per window: start-major, as the batch was built.
+    status = [result.status[s * windows + w] for w, s in enumerate(winner.tolist())]
+    diverged = result.diverged.reshape(starts, windows)[winner, torch.arange(windows)]
+    retained = keep.tolist()
+
     final, _ = _plan_loop(SharePlan(umin, umax, best_share[keep]), cfg, sysid_cfg,
                           nm_mapping, policy_node, plant, umin, umax, steps)
     with torch.no_grad():
         out = final({key: x[keep] for key, x in data.items()})
-        policy_balance = objective_balance(loss, loss(
-            {key: policy_out[key][keep] for key in ("yn", "U", "D", "R") if key in policy_out}))
     out["source_idx"] = source_idx[keep.to(source_idx.device)]
-    results = score_rollout(cfg, sysid_cfg, out, nm_mapping, norm_stats, eval_time_s=0.0)
-    return PlanResult(results=results, out=out, policy=policy_balance,
-                      plan=objective_balance(loss, loss(out)),
-                      steps=result.steps, converged=result.converged,
-                      failed=int((~keep).sum()), starts=starts,
+    # The controller on exactly the windows the plan is scored on.
+    policy_kept = {key: x[keep.to(x.device)] for key, x in policy_out.items()
+                   if torch.is_tensor(x)}
+    with torch.no_grad():
+        policy_balance = objective_balance(loss, loss(policy_kept))
+    score = lambda o: score_rollout(cfg, sysid_cfg, o, nm_mapping, norm_stats,  # noqa: E731
+                                    eval_time_s=0.0)
+    return PlanResult(results=score(out), out=out, policy_results=score(policy_kept),
+                      policy=policy_balance, plan=objective_balance(loss, loss(out)),
+                      steps=result.steps, max_iters=cfg.solver["max_iters"],
+                      windows=windows, failed=int((~keep).sum()),
+                      failed_starts=result.status.count(FAILED),
+                      capped=sum(s == MAX_ITERS and k for s, k in zip(status, retained)),
+                      diverged=int(diverged[keep].sum()), starts=starts,
                       own_start_best=float((winner[keep] == 0).float().mean()),
                       start_spread=float(spread[keep].median()), time_s=tic() - t0)

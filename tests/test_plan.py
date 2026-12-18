@@ -115,3 +115,38 @@ def test_an_mpc_window_with_no_finite_objective_issues_no_command():
     poisoned, mpc = first_commands(True)
     assert torch.isnan(poisoned[1]).all() and mpc.failed == [1]
     assert torch.equal(poisoned[0], clean[0])
+
+
+def test_the_gap_scores_both_rows_on_the_windows_the_plan_kept(monkeypatch):
+    """A window no start scores finitely is left out of the controller's row too, and
+    the card says how many windows each row covers and how the winners stopped."""
+    import neurotemplate.control.plan as plan_module
+    from neurotemplate.control.pipeline import score_rollout
+    from neurotemplate.metrics.control_card import render_gap_report
+
+    torch.manual_seed(0)
+    s = full_setup(control_bounds={SETPT: [LOW, [HIGH, -0.5]]},
+                   solver={"max_iters": 10, "patience": 2},
+                   test_horizon=steps(26), test_stride=steps(30))
+    cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
+    cl = build_closed_loop(s["dyn_node"], build_policy(cfg, sysid_cfg, nm, ns), cfg, sysid_cfg)
+    _, out = evaluate_closed_loop(cfg, sysid_cfg, cl, [s["frame"]], nm, ns)
+    windows = len(out["yn"])
+    assert windows == 2
+
+    real = plan_module.build_window_objective
+    def poisoned(*args):                    # window 0 scores NaN from every start
+        objective = real(*args)
+        return lambda o: torch.where(torch.arange(len(o["yn"])) % windows == 0,
+                                     torch.nan, objective(o))
+    monkeypatch.setattr(plan_module, "build_window_objective", poisoned)
+    plan = plan_on_surrogate(cfg, sysid_cfg, cl, cl.nodes[0], [s["frame"]], out, nm, ns)
+
+    assert (plan.failed, plan.windows, plan.failed_starts) == (1, 2, plan.starts)
+    kept = {k: v[1:] for k, v in out.items() if torch.is_tensor(v)}
+    alone = score_rollout(cfg, sysid_cfg, kept, nm, ns, eval_time_s=0.0)
+    assert plan.policy_results.comfort_mean_exceedance == alone.comfort_mean_exceedance
+    card = render_gap_report(plan, "run")
+    assert "same 1 of 2 windows" in card and "left out of both rows" in card
+    assert ("stopped on patience" in card) == (plan.capped == 0)
+    assert "(10) before patience" in card or plan.capped == 0

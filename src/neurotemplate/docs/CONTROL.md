@@ -219,7 +219,7 @@ and its batch-mates plan as they would alone. A window that went nonfinite after
 that earlier plan, and the reportcard says how often. Exported, `Policy.act` raises `PlanFailed`;
 `Policy.act_batch` returns NaN for a failed window, and `Policy.status` gives each window's
 `patience`, `max_iters`, `deadline` or `failed` (`Policy.diverged` the earlier-plan case). `nt control gap`
-leaves out a window no start scored finitely and says how many.
+leaves out a window no start scored finitely, from both rows, and says how many.
 
 Training stops at a NaN or infinite training loss or gradient before the update, naming the step, with the
 weights from the step before (`NonfiniteUpdate`). A nonfinite dev loss, -inf included, is never kept as best.
