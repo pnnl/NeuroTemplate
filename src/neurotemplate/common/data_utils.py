@@ -212,6 +212,10 @@ def check_complete(dfs: list[pd.DataFrame], columns: list[str], name: str) -> No
     run does not read may hold anything."""
     for i, df in enumerate(dfs):
         for column in columns:
+            if pd.api.types.is_bool_dtype(df[column]):
+                raise ValueError(
+                    f"{name}[{i}] {df.attrs.get('path', '')}: column {column!r} holds True/False, "
+                    "which the run does not convert to numbers. Write it as 1/0 in the record.")
             numbers = pd.to_numeric(df[column], errors="coerce").to_numpy(dtype=np.float64)
             with np.errstate(over="ignore"):
                 bad = ~np.isfinite(numbers.astype(np.float32))

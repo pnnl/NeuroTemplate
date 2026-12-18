@@ -104,7 +104,10 @@ def _with_draw(path: str, records: list[DataFrame]) -> DataFrame:
             stray = sorted(set(draw.columns) - set(record.columns))
             if stray:
                 raise ValueError(f"draw {path} has column(s) {stray} that its record does not.")
-            return record.assign(**{c: draw[c] for c in draw.columns if c != "sec_elapsed"})
+            overlaid = record.assign(**{c: draw[c] for c in draw.columns if c != "sec_elapsed"})
+            # The record's own columns are checked with it first, so a bad value here is the draw's.
+            overlaid.attrs["path"] = str(path)
+            return overlaid
     spans = [f"{r.index[0]} to {r.index[-1]} ({len(r)} rows)" for r in records]
     raise ValueError(f"draw {path} covers {draw.index[0]} to {draw.index[-1]} ({len(draw)} rows), "
                      f"which matches no training record: {spans}. A draw carries exactly its "

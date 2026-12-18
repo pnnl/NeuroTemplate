@@ -80,3 +80,25 @@ def test_export_refuses(value):
     nm = make_nm_mapping()
     with pytest.raises(ValueError, match=ZONE_ERROR):
         _round_trip(_plant_with(value), nm["Y"] + nm["U"] + nm["D"])
+
+
+def test_a_bad_value_in_a_draw_names_the_draw(tmp_path):
+    plant = make_raw_df()
+    reference = make_reference_df(plant)
+    draw = reference.copy()
+    draw.iloc[2, 0] = np.inf
+    cfg = make_control_cfg()
+    write_splits(cfg, tmp_path, plant, [reference, draw])
+    with pytest.raises(ValueError, match=r"train\[1\] \S*draw_1\.csv: column") as error:
+        load_control_splits(cfg, make_nm_mapping())
+    assert "plant.csv" not in str(error.value)
+
+
+def test_a_true_false_column_the_run_reads_is_refused_and_an_unused_one_is_not(tmp_path):
+    plant = make_raw_df().astype({ZONE: object})
+    plant[ZONE] = [i % 2 == 0 for i in range(len(plant))]
+    cfg = ModelingConfig()
+    cfg.data_file = str(write_data_file(tmp_path, _record(tmp_path, plant)))
+    with pytest.raises(ValueError, match=ZONE_ERROR + r" holds True/False.*1/0"):
+        prepare_data(cfg, SimpleNamespace())
+    check_complete([pd.DataFrame({"Zone": [1.0, 2.0], "Flag": [True, False]})], ["Zone"], "train")
