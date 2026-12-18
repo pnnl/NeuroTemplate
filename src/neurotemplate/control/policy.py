@@ -38,6 +38,7 @@ import math
 from graphlib import CycleError, TopologicalSorter
 from typing import Optional
 
+import numpy as np
 import torch
 import torch.nn as nn
 
@@ -151,6 +152,17 @@ def _bound_side(side) -> tuple[Optional[str], float]:
     return None, float(side)
 
 
+class InfeasibleBounds(ValueError):
+    """A command's lower limit above its upper one at some step: no command meets both.
+    Raised before the command is issued; nothing picks a side."""
+
+
+def _tracing() -> bool:
+    """Inside an export trace, where a data-dependent check cannot run; the exported
+    runtime checks the limits itself."""
+    return torch.jit.is_tracing() or torch.compiler.is_exporting() or torch.compiler.is_compiling()
+
+
 class _PerStepBounds(nn.Module):
     """Map bounded columns' commands from their fixed range onto a per-step range.
 
@@ -158,9 +170,9 @@ class _PerStepBounds(nn.Module):
     `[umin, umax]`, becomes `low + (u - umin) / (umax - umin) · (high - low)`,
     with `low` and `high` either fixed or read at the current step from a
     column: a reference (R) or a disturbance (D) at its window's present row,
-    or another command (U) as this step emits it. `high` is held at least
-    `low`. A linear map rather than a clamp, so the whole range keeps a
-    gradient.
+    or another command (U) as this step emits it. A linear map rather than a
+    clamp, so the whole range keeps a gradient. `low == high` forces the command;
+    `low > high` raises `InfeasibleBounds` naming the step, windows, sources and limits.
 
     Columns are mapped in `order`, each after any bounded command it reads, so
     a side naming a bounded command reads that command's final value.
@@ -172,6 +184,8 @@ class _PerStepBounds(nn.Module):
         super().__init__()
         self.base = base
         self.columns = [u_columns.index(c) for c in order]
+        self.declared = [(c, bounds[c]) for c in order]
+        self.steps_taken = 0
         self.register_buffer("umin", umin)
         self.register_buffer("umax", umax)
         # Each side as (source or None, offset): a source is `("U", column)`
@@ -191,12 +205,32 @@ class _PerStepBounds(nn.Module):
         key, row, width, column = source
         return _current(args[key], row, width)[:, column] + offset
 
+    def _limits(self, n: int, args: tuple, columns: list,
+                step: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """(low, high) of the `n`-th bounded column at this step; a crossing raises."""
+        like = columns[self.columns[n]]
+        low = self._side(2 * n, args, columns, like)
+        high = self._side(2 * n + 1, args, columns, like)
+        if not _tracing():
+            crossed = low > high
+            if crossed.any():
+                windows = crossed.nonzero().flatten()
+                column, (low_side, high_side) = self.declared[n]
+                first = int(windows[0])
+                raise InfeasibleBounds(
+                    f"control_bounds[{column!r}] = [{low_side!r}, {high_side!r}] crosses at "
+                    f"step {step}, window(s) {windows[:10].tolist()}"
+                    f"{' ...' if len(windows) > 10 else ''}: low {float(low[first]):.6g} > "
+                    f"high {float(high[first]):.6g} (window {first}). No command meets both; "
+                    "none was issued.")
+        return low, high
+
     def forward(self, *args: torch.Tensor) -> torch.Tensor:
         u = self.base(*args)
+        step, self.steps_taken = self.steps_taken, self.steps_taken + 1
         columns = list(u.unbind(-1))
         for n, j in enumerate(self.columns):
-            low = self._side(2 * n, args, columns, u[:, j])
-            high = torch.maximum(self._side(2 * n + 1, args, columns, u[:, j]), low)
+            low, high = self._limits(n, args, columns, step)
             share = (u[:, j] - self.umin[j]) / (self.umax[j] - self.umin[j])
             columns[j] = low + share * (high - low)
         return torch.stack(columns, dim=-1)
@@ -204,15 +238,33 @@ class _PerStepBounds(nn.Module):
     def base_of(self, u: torch.Tensor, *args: torch.Tensor) -> torch.Tensor:
         """The base command `forward` maps onto `u` at one step, from that
         step's windows: its inverse. A side naming a command reads that
-        command's final value, as in `forward`."""
+        command's final value, as in `forward`. A forced command (`low == high`)
+        maps to `umin`."""
         columns = list(u.unbind(-1))
         base = list(columns)
         for n, j in enumerate(self.columns):
-            low = self._side(2 * n, args, columns, u[:, j])
-            high = torch.maximum(self._side(2 * n + 1, args, columns, u[:, j]), low)
+            low, high = self._limits(n, args, columns, self.steps_taken)
             share = ((u[:, j] - low) / (high - low).clamp_min(1e-9)).clamp(0.0, 1.0)
             base[j] = self.umin[j] + share * (self.umax[j] - self.umin[j])
         return torch.stack(base, dim=-1)
+
+    def limits(self, u: torch.Tensor, *args: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Every command's (low, high) at one step, [batch, nu], given that step's final
+        commands `u`: the fixed range for an unbounded column."""
+        columns = list(u.unbind(-1))
+        low = [self.umin[j].expand_as(c) for j, c in enumerate(columns)]
+        high = [self.umax[j].expand_as(c) for j, c in enumerate(columns)]
+        for n, j in enumerate(self.columns):
+            low[j], high[j] = self._limits(n, args, columns, self.steps_taken)
+        return torch.stack(low, dim=-1), torch.stack(high, dim=-1)
+
+    # The rollout-state protocol (`contract.stateful_blocks`), so the step count in an
+    # error restarts with every rollout.
+    def rollout_state(self) -> None:
+        return None
+
+    def set_rollout_state(self, state: None) -> None:
+        self.steps_taken = 0
 
 
 Span = tuple[int, int, int]   # a column's (past, future, stride), in steps
@@ -469,12 +521,81 @@ def with_control_bounds(net: nn.Module, cfg, nm_mapping: dict[str, list[str]],
     """`net`, commanding over `[umin, umax]`, behind the `cfg.control_bounds` that move
     per step (`_PerStepBounds`); `net` itself when none does. Any controller reading the
     policy's windows can go behind it."""
-    moving = {column: pair for column, pair in cfg.control_bounds.items()
-              if not all(map(_is_number, pair))}
+    moving = _moving_bounds(cfg)
     if not moving:
         return net
     return _per_step_bounds(net, moving, nm_mapping, keys, input_map,
                             resolve_objective(cfg, nm_mapping).r_columns, umin, umax)
+
+
+def _moving_bounds(cfg) -> dict[str, list]:
+    """The `control_bounds` pairs with a side read per step."""
+    return {column: pair for column, pair in cfg.control_bounds.items()
+            if not all(map(_is_number, pair))}
+
+
+def command_limits(cfg, nm_mapping: dict[str, list[str]], umin: torch.Tensor,
+                   umax: torch.Tensor, u: torch.Tensor,
+                   r: Optional[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Each command's (low, high) in force at every step of a rollout, [batch, steps, nu]:
+    `u` the commands issued, `r` the reference columns at the same steps (None when the
+    objective has none). The limits the policy, the planners and the export apply."""
+    r_columns = resolve_objective(cfg, nm_mapping).r_columns
+    keys = ["R"] if r_columns else []
+    bounds = with_control_bounds(nn.Identity(), cfg, nm_mapping, keys,
+                                 {"R": {"past": 0, "future": 0}}, umin, umax)
+    if not isinstance(bounds, _PerStepBounds):
+        return umin.expand_as(u), umax.expand_as(u)
+    args = [r.reshape(-1, r.shape[-1])] if r_columns else []
+    low, high = bounds.limits(u.reshape(-1, u.shape[-1]), *args)
+    return low.reshape(u.shape), high.reshape(u.shape)
+
+
+def check_schedules(cfg, nm_mapping: dict[str, list[str]], norm_stats: NormStats,
+                    splits: dict[str, list]) -> None:
+    """Refuse, before training, a moving bound whose lower limit is above its upper one
+    whatever the controller commands, at any row of `splits` ({name: [DataFrame]}).
+
+    Each command's reach is carried in dependency order: a fixed range, or the lowest
+    low and highest high its own bounds allow. A side reading a command spans that
+    reach; only a low whose least value exceeds the high's greatest is certain to cross.
+    A crossing that depends on what is commanded is refused at run time instead."""
+    moving = _moving_bounds(cfg)
+    if not moving:
+        return
+    u_columns = nm_mapping["U"]
+    umin, umax = control_box(cfg, nm_mapping, norm_stats, "cpu")
+    order = _bound_order(moving, u_columns)
+    problems = []
+    for split, frames in splits.items():
+        for i, frame in enumerate(frames):
+            reach = {c: (float(umin[j]), float(umax[j])) for j, c in enumerate(u_columns)}
+
+            def side_range(raw):
+                name, offset = _bound_side(raw)
+                if name is None:
+                    return offset, offset
+                if name in reach:
+                    return reach[name][0] + offset, reach[name][1] + offset
+                values = frame[name].to_numpy(dtype=float) + offset
+                return values, values
+
+            for column in order:
+                low, high = side_range(moving[column][0])[0], side_range(moving[column][1])[1]
+                crossed = np.broadcast_to(np.asarray(low) > np.asarray(high), (len(frame),))
+                if crossed.any():
+                    row = int(crossed.argmax())
+                    problems.append(
+                        f"{split} file {i} at {frame.index[row]} ({int(crossed.sum())} rows): "
+                        f"{column!r} {moving[column]} low "
+                        f"{float(np.broadcast_to(low, crossed.shape)[row]):.6g} > high "
+                        f"{float(np.broadcast_to(high, crossed.shape)[row]):.6g}")
+                reach[column] = (low, high)
+    if problems:
+        raise InfeasibleBounds("control_bounds cross in the record, so no command can meet "
+                               "both limits there: " + "; ".join(problems[:5])
+                               + (" ..." if len(problems) > 5 else "")
+                               + ". Fix the schedule or the bounds.")
 
 
 def _per_step_bounds(net, moving: dict[str, list], nm_mapping, keys, input_map, r_columns,
@@ -486,19 +607,15 @@ def _per_step_bounds(net, moving: dict[str, list], nm_mapping, keys, input_map, 
     bounded commands its sides name; a cycle is refused."""
     u_columns = list(nm_mapping["U"])
     sources, problems = {}, []
-    after = {}
     for column, pair in moving.items():
         if column not in u_columns:
             problems.append(f"{column!r} is not a U column ({u_columns})")
-        after[column] = set()
         for raw in pair:
             side, _ = _bound_side(raw)
             if side is None:
                 continue
             if side in u_columns:
                 sources[side] = ("U", u_columns.index(side))
-                if side in moving:
-                    after[column].add(side)
                 continue
             if side not in r_columns or "R" not in keys:
                 problems.append(f"{column!r} is bounded by {side!r}, which is not a "
@@ -509,13 +626,22 @@ def _per_step_bounds(net, moving: dict[str, list], nm_mapping, keys, input_map, 
                              r_columns.index(side))
     if problems:
         raise ValueError("control_bounds: " + "; ".join(problems) + ".")
+    return _PerStepBounds(net, u_columns, moving, _bound_order(moving, u_columns),
+                          umin, umax, sources)
+
+
+def _bound_order(moving: dict[str, list], u_columns: list[str]) -> list[str]:
+    """The moving columns, each after the bounded commands its sides name; a cycle is
+    refused."""
+    after = {column: {name for name, _ in map(_bound_side, pair)
+                      if name in u_columns and name in moving}
+             for column, pair in moving.items()}
     try:
-        order = list(TopologicalSorter(after).static_order())
+        return list(TopologicalSorter(after).static_order())
     except CycleError as e:
         raise ValueError(f"control_bounds: the bounds read each other in a cycle "
                          f"({' -> '.join(e.args[1])}); one of them has to be fixed "
                          "or read from data.") from None
-    return _PerStepBounds(net, u_columns, moving, order, umin, umax, sources)
 
 
 # ── Policy description (for reportcard) ──────────────────────────

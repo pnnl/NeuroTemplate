@@ -186,6 +186,14 @@ Bounds that read other commands are mapped after them, in whatever order
 they are declared; bounds that read each other in a cycle are refused. A column a bound reads must be
 in `policy_window`, so the deployed policy is handed it.
 
+A low above its high leaves no command, and nothing picks a side. A record whose bounds cross whatever
+is commanded is refused before training, naming the split, file, time and both limits. A crossing that
+depends on what is commanded (cooling 2 °C above a heating setpoint that may reach the ceiling) stops
+the rollout or plan with `InfeasibleBounds`, naming the step, the windows and both limits; the exported
+`Policy` raises `InfeasibleCommand` the same way, before returning any command. Equal sides force
+the command. The reportcard counts "at a bound" against the limits in force at each step, forced steps
+apart, and commands outside the training record's range separately.
+
 Nothing is rounded to an actuator's resolution; that is the building
 management system's job. Smoothness comes from a `first_difference` row.
 

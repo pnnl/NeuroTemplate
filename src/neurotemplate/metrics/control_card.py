@@ -276,15 +276,16 @@ def _actuation_section(results) -> str:
     """Per-command effort and time at a bound, without a verdict: read it
     with the band jumps, which tell "parked because nothing was asked" from
     "did not answer"."""
-    body = [f"\"At a bound\" is within {SATURATION_TOL:.0%} of the range of a limit. "
+    body = [f"\"At a bound\" is within {SATURATION_TOL:.0%} of the range of the limit in "
+            "force at that step; \"forced\" is a step whose limits meet. "
             "Time there is a fact, not a fault.\n"]
     acts = results.actuation
     if len(acts) <= MAX_ROWS:
-        body += ["| Command | Bounds | Mean | Mean \\|Δu\\| | At lower | At upper |",
-                 "|---|---|---:|---:|---:|---:|"]
+        body += ["| Command | Bounds | Mean | Mean \\|Δu\\| | At lower | At upper | Forced |",
+                 "|---|---|---:|---:|---:|---:|---:|"]
         body += [f"| `{a.name}` | [{a.u_min:.4g}, {a.u_max:.4g}] | {a.mean_value:.4g} | "
                  f"{a.mean_abs_du:.4g} | {a.frac_at_min * 100:.0f}% | "
-                 f"{a.frac_at_max * 100:.0f}% |" for a in acts]
+                 f"{a.frac_at_max * 100:.0f}% | {a.frac_forced * 100:.0f}% |" for a in acts]
     else:
         parked = [f"{a.name} {a.frac_saturated * 100:.0f}%" for a in acts
                   if a.frac_saturated > 0.5]
@@ -296,6 +297,10 @@ def _actuation_section(results) -> str:
                     + (_names(parked, quote=False) if parked else "none"))
         body.append(f"- Moving less than {SATURATION_TOL:.0%} of their range per step: "
                     + (_names(idle) if idle else "none"))
+    beyond = [f"{a.name} {a.frac_beyond_data * 100:.1f}%" for a in acts if a.frac_beyond_data]
+    if beyond:
+        body.append("- Commanded outside the training record's range: "
+                    + _names(beyond, quote=False))
     return _section("Actuation", "\n".join(body))
 
 

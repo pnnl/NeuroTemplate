@@ -2,6 +2,7 @@
 policy it starts from, and MPC, which re-plans at every step. Both inside the
 bounds a policy is held to."""
 
+import pytest
 import torch
 
 from neurotemplate.control.closed_loop import build_closed_loop, build_control_loss
@@ -9,7 +10,7 @@ from neurotemplate.control.controller import build_controller
 from neurotemplate.control.losses import resolve_objective
 from neurotemplate.control.pipeline import evaluate_closed_loop, evaluation_windows
 from neurotemplate.control.plan import plan_on_surrogate
-from neurotemplate.control.policy import build_policy
+from neurotemplate.control.policy import InfeasibleBounds, build_policy
 from neurotemplate.control.windows import horizons, scored_steps
 from control_fixtures import HIGH, LOW, SETPT, full_setup, make_nm_mapping, make_tracking_plant
 from model_fixtures import steps
@@ -74,3 +75,15 @@ def test_mpc_beats_an_untrained_policy_inside_its_bounds_and_starts_each_rollout
     with torch.no_grad():
         again = cl(dict(data))
     assert torch.allclose(again["U"], out["U"])
+
+
+def test_mpc_refuses_a_band_that_crosses_its_bound_instead_of_commanding():
+    future = {c: 4 for c in (LOW, HIGH, *make_nm_mapping()["D"])}
+    s = full_setup(control_bounds={SETPT: [LOW, [HIGH, -3.0]]}, future=future,
+                   policy="mpc", horizon=steps(4), solver={"max_iters": 5})
+    cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
+    _, plant = make_tracking_plant(sysid_cfg, nm)
+    data, _ = evaluation_windows(cfg, sysid_cfg, [s["frame"]], nm)
+    cl = build_closed_loop(plant, build_controller(cfg, sysid_cfg, nm, ns, plant), cfg, sysid_cfg)
+    with pytest.raises(InfeasibleBounds, match="crosses at step 0"):
+        cl(dict(data))

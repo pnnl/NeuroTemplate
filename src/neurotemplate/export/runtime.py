@@ -70,6 +70,29 @@ class State:
     hidden: Optional[np.ndarray]  # [1, state_width], None when cold
 
 
+class InfeasibleCommand(ValueError):
+    """A command's lower limit above its upper one (`control_bounds`): no command meets
+    both, and none is returned."""
+
+
+def _limits(entry: dict, side, where: str):
+    """(low, high) of one `control_bounds` entry, `side(spec)` reading each side's
+    values; a crossing raises `InfeasibleCommand`, naming the first window (and step).
+    Works on numpy arrays and torch tensors alike."""
+    low, high = side(entry["low"]), side(entry["high"])
+    crossed = np.asarray(low > high)
+    if crossed.any():
+        first = tuple(int(i) for i in np.argwhere(crossed)[0])
+        values = [np.broadcast_to(np.asarray(getattr(x, "detach", lambda: x)(), dtype=float),
+                                  crossed.shape)[first] for x in (low, high)]
+        raise InfeasibleCommand(
+            f"control_bounds for {entry['column']!r} cross in {where} at "
+            f"(window{', step' if len(first) > 1 else ''}) {first}: low {entry['low']} = "
+            f"{values[0]:.6g} > high {entry['high']} = {values[1]:.6g}. No command meets "
+            "both; none is returned.")
+    return low, high
+
+
 def _load_spec(path: Path) -> dict:
     spec = json.loads(Path(path).read_text(encoding="utf-8"))
     if spec["format"] != FORMAT:
@@ -358,7 +381,7 @@ class Policy:
             raise ValueError("time_s is an MPC policy's planning deadline; this "
                              "policy is one graph call and does not plan.")
         else:
-            u = self._graph(feed)[0]
+            u = self._run(feed)
         return {c: float(v) for c, v in zip(self.u_columns, u[0])}
 
     def act_batch(self, windows: Mapping[str, np.ndarray]) -> np.ndarray:
@@ -368,7 +391,27 @@ class Policy:
         feed = self._feed(windows)
         if "mpc" in self.spec:
             return self._planner.plan(feed, None)[0]
-        return self._graph(feed)[0]
+        return self._run(feed)
+
+    def _run(self, feed: dict[str, np.ndarray]) -> np.ndarray:
+        """The graph's commands, once each is checked against the limits in force at
+        this step (`control_bounds`, absent from packages exported before the check)."""
+        u = self._graph(feed)[0]
+        columns = list(u.T)
+        u_index = {c: i for i, c in enumerate(self.u_columns)}
+
+        def side(spec):
+            if "value" in spec:
+                return spec["value"]
+            if spec["column"] in u_index:
+                return columns[u_index[spec["column"]]] + spec["offset"]
+            r = self.inputs["r"]
+            return feed["r"][:, r["current_row"], r["columns"].index(spec["column"])] \
+                + spec["offset"]
+
+        for entry in self.spec.get("control_bounds", []):
+            _limits(entry, side, "the policy's commands")
+        return u
 
     def reset(self) -> None:
         """Forget MPC's last plan, as at the start of a new episode."""
@@ -489,8 +532,7 @@ class _Planner:
         columns = list(u.unbind(-1))
         for entry in self.bounds:          # in the order the sides read each other
             j = self.where[entry["column"]][1]
-            low = self._side(entry["low"], columns, r)
-            high = self.torch.maximum(self._side(entry["high"], columns, r), low)
+            low, high = _limits(entry, lambda side: self._side(side, columns, r), "the plan")
             share = (columns[j] - self.umin[j]) / (self.umax[j] - self.umin[j])
             columns[j] = low + share * (high - low)
         return self.torch.stack(columns, dim=-1)

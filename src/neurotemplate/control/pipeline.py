@@ -37,7 +37,7 @@ from neurotemplate.metrics.control import (
 )
 from neurotemplate.control.losses import POWER, Objective, resolve_objective
 from neurotemplate.control.closed_loop import power_channels, power_term
-from neurotemplate.control.policy import control_box
+from neurotemplate.control.policy import command_limits, control_box
 from neurotemplate.control.windows import (
     build_window_dict_multi,
     horizons,
@@ -217,9 +217,14 @@ def score_rollout(
     mean_abs_du = (U[:, 1:, :] - U[:, :-1, :]).abs().mean().item()
 
     # Per-control behaviour, in the same physical units as the commands. "At
-    # bound" means the range the policy was squashed into.
+    # bound" means the limit in force at that step: each command reads the
+    # references at its own index (windows.scored_steps).
     u_lo, u_hi = control_box(cfg, nm_mapping, norm_stats, device)
-    actuation = actuation_metrics(U, u_cols, u_lo, u_hi)
+    R = out["R"][:, hmax - 1:hmax - 1 + U.shape[1], :] if "R" in out else None
+    low, high = command_limits(cfg, nm_mapping, u_lo, u_hi, U, R)
+    recorded = [torch.tensor([float(norm_stats[c][side]) for c in u_cols])
+                for side in ("min", "max")]
+    actuation = actuation_metrics(U, u_cols, low, high, u_lo, u_hi, *recorded)
     response = response_audit(
         y_ctrl, lower, upper, U, regulated, u_cols, u_lo, u_hi,
     )
@@ -287,6 +292,8 @@ def _flat_control_metrics(results: ControlResults) -> dict:
         safe = metric_key(a.name)
         flat[f"{prefix}_{safe}_mean_abs_du"] = a.mean_abs_du
         flat[f"{prefix}_{safe}_frac_saturated"] = a.frac_saturated
+        flat[f"{prefix}_{safe}_frac_forced"] = a.frac_forced
+        flat[f"{prefix}_{safe}_frac_beyond_data"] = a.frac_beyond_data
     for r in results.response:
         safe = f"{metric_key(r.name)}_{r.direction}"
         flat[f"{prefix}_{safe}_actuated"] = r.frac_actuated

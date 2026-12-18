@@ -1,10 +1,15 @@
 """control_bounds: the one way to bound a command, a fixed range or one read per step."""
+import pandas as pd
 import pytest
 import torch
 
 from neurotemplate.control.closed_loop import build_closed_loop
 from neurotemplate.control.losses import resolve_objective
-from neurotemplate.control.policy import _per_step_bounds, build_policy, control_box
+from neurotemplate.control.pipeline import score_rollout
+from neurotemplate.control.policy import (
+    InfeasibleBounds, _per_step_bounds, build_policy, check_schedules, control_box,
+)
+from neurotemplate.metrics.control import SATURATION_TOL, actuation_metrics
 from neurotemplate.control.windows import build_window_dict, horizons
 from control_fixtures import SETPT, full_setup
 
@@ -106,3 +111,122 @@ def test_bounds_that_read_each_other_in_a_cycle_are_refused():
     with pytest.raises(ValueError, match="cycle"):
         _ordered({"Heat [°C]": [15.0, "Cool [°C]"], "Cool [°C]": ["Heat [°C]", 30.0]},
                  torch.rand(4, 2))
+
+
+# ── Crossed and equal limits (ticket 06) ─────────────────────────
+
+def _referenced(bounds, low, high, u):
+    """`_per_step_bounds` over one command in [0, 1] reading the band `low`/`high` from
+    the R window; returns (net, the R window)."""
+    nm = {"U": [SETPT], "D": []}
+    net = _per_step_bounds(lambda *args: u, bounds, nm, ["R"], {"R": {"past": 0}},
+                           [LOW, HIGH], torch.tensor([0.0]), torch.tensor([1.0]))
+    r = torch.stack([torch.as_tensor(low).expand(len(u)),
+                     torch.as_tensor(high).expand(len(u))], dim=-1).float()
+    return net, r
+
+
+@pytest.mark.parametrize("bounds", [
+    {SETPT: [LOW, 25.0]},               # the floor moves above a fixed ceiling
+    {SETPT: [26.0, HIGH]},              # the ceiling moves below a fixed floor
+    {SETPT: [[LOW, 1.0], HIGH]},        # an offset pushes the floor past the ceiling
+], ids=["moving low", "moving high", "offset"])
+def test_a_crossing_raises_instead_of_issuing_either_side(bounds):
+    net, r = _referenced(bounds, 25.0, 25.0, torch.rand(4, 1))
+    r[:, 0] = 26.0 if bounds[SETPT][0] == LOW else 25.0
+    with pytest.raises(InfeasibleBounds, match=r"window\(s\) \[0, 1, 2, 3\]: low 26 > high 25"):
+        net(r)
+
+
+@pytest.mark.parametrize("bounds", [
+    {"Heat [°C]": [15.0, 24.0], "Cool [°C]": [["Heat [°C]", 2.0], 25.0]},
+    {"Cool [°C]": [["Heat [°C]", 2.0], 25.0], "Heat [°C]": [15.0, 24.0]},
+], ids=["heat first", "cool first"])
+def test_a_chained_command_that_crosses_raises_whatever_the_declaration_order(bounds):
+    """Cooling at least 2 °C above heating under a 25 °C ceiling: heating at 24
+    asks for cooling at 26, which used to be issued."""
+    u = torch.tensor([[0.0, 0.5], [1.0, 0.5]])          # heating at 15, then at 24
+    with pytest.raises(InfeasibleBounds, match=r"Cool.*window\(s\) \[1\]: low 26 > high 25"):
+        _ordered(bounds, u)
+
+
+def test_equal_sides_force_the_command_and_invert_finitely():
+    u = torch.rand(8, 1)
+    net, r = _referenced({SETPT: [LOW, HIGH]}, 24.0, 24.0, u)
+    out = net(r)
+    assert torch.equal(out, torch.full_like(out, 24.0))
+    base = net.base_of(out, r)
+    assert torch.isfinite(base).all()
+    assert torch.equal(net(r), out)     # any base command gives the one command left
+
+
+def test_a_feasible_command_survives_the_inverse_then_the_map():
+    u = torch.linspace(0, 1, 11)[:, None]
+    net, r = _referenced({SETPT: [LOW, HIGH]}, 21.0, 23.0, u)
+    commands = net(r)
+    assert torch.allclose(net.base_of(commands, r), u, atol=1e-6)
+    net2, _ = _referenced({SETPT: [LOW, HIGH]}, 21.0, 23.0, net.base_of(commands, r))
+    assert torch.allclose(net2(r), commands, atol=1e-5)
+
+
+def test_a_rollout_whose_band_crosses_its_bound_fails_visibly():
+    """A ceiling 3 °C under the band's top crosses its floor on every band narrower than
+    3 °C: the closed loop, as trained and evaluated, stops there."""
+    with pytest.raises(InfeasibleBounds, match="crosses at step 0"):
+        _rollout(control_bounds={SETPT: [LOW, [HIGH, -3.0]]})
+
+
+def _frame(low, high):
+    return pd.DataFrame({LOW: low, HIGH: high},
+                        index=pd.date_range("2024-08-02 06:35", periods=len(low), freq="5min"))
+
+
+def test_a_schedule_that_crosses_is_refused_before_training():
+    s = full_setup()
+    cfg, nm, ns = s["cfg"], s["nm"], s["norm_stats"]
+    cfg.control_bounds = {SETPT: [LOW, HIGH]}
+    check_schedules(cfg, nm, ns, {"train": [_frame([22.0, 23.0], [24.0, 24.0])]})
+    with pytest.raises(InfeasibleBounds, match=r"dev file 0 at 2024-08-02 06:40.*low 26 > high 25"):
+        check_schedules(cfg, nm, ns, {"dev": [_frame([22.0, 26.0], [24.0, 25.0])]})
+
+
+def test_a_chain_is_refused_before_training_only_when_it_must_cross():
+    s = full_setup()
+    nm = {**s["nm"], "U": ["Heat [°C]", "Cool [°C]"]}
+    stats = {**s["norm_stats"], "Heat [°C]": {"min": 15.0, "max": 30.0},
+             "Cool [°C]": {"min": 15.0, "max": 30.0}}
+    cfg = s["cfg"]
+    frame = _frame([22.0], [24.0])
+    # Heating up to 24 may push cooling past 25; whether it does is the controller's,
+    # so that is refused at run time, not here.
+    cfg.control_bounds = {"Heat [°C]": [15.0, 24.0], "Cool [°C]": [["Heat [°C]", 2.0], 25.0]}
+    check_schedules(cfg, nm, stats, {"train": [frame]})
+    # Heating at least at the band's floor, 24, always asks cooling for 26.
+    cfg.control_bounds = {"Heat [°C]": [[LOW, 2.0], 30.0], "Cool [°C]": [["Heat [°C]", 2.0], 25.0]}
+    with pytest.raises(InfeasibleBounds, match="'Cool"):
+        check_schedules(cfg, nm, stats, {"train": [frame]})
+
+
+def test_saturation_counts_the_limits_in_force_not_the_training_range():
+    u = torch.tensor([21.0, 22.0, 23.0]).reshape(1, 3, 1)
+    low, high = torch.full_like(u, 21.0), torch.full_like(u, 23.0)
+    box = torch.tensor([15.0]), torch.tensor([30.0])
+    [a] = actuation_metrics(u, [SETPT], low, high, *box, *box)
+    assert (a.frac_at_min, a.frac_at_max, a.frac_forced) == pytest.approx((1 / 3, 1 / 3, 0.0))
+    [forced] = actuation_metrics(u, [SETPT], u.clone(), u.clone(), *box, *box)
+    assert (forced.frac_forced, forced.frac_saturated) == (1.0, 0.0)
+    [beyond] = actuation_metrics(u, [SETPT], low, high, *box,
+                                 torch.tensor([15.0]), torch.tensor([22.0]))
+    assert beyond.frac_beyond_data == pytest.approx(1 / 3)
+
+
+def test_the_reportcard_counts_saturation_against_the_band_read_per_step():
+    s, out = _rollout(control_bounds={SETPT: [LOW, HIGH]})
+    cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
+    _, _, hmax = horizons(cfg, sysid_cfg)
+    j = resolve_objective(cfg, nm).r_columns.index(LOW)
+    [a] = score_rollout(cfg, sysid_cfg, out, nm, ns, eval_time_s=0.0).actuation
+    u = out["U"][:, hmax - 1:, 0]
+    floor = out["R"][:, hmax - 1:hmax - 1 + u.shape[1], j]
+    tol = SATURATION_TOL * (a.u_max - a.u_min)
+    assert a.frac_at_min == pytest.approx(float((u <= floor + tol).float().mean()))

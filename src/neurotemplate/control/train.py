@@ -40,6 +40,7 @@ from neurotemplate.control.windows import (
     build_loaders, fill_start_box, horizons, load_control_splits, shortest_test_rollout,
 )
 from neurotemplate.control.controller import build_controller, describe_controller
+from neurotemplate.control.policy import check_schedules
 from neurotemplate.metrics.sensitivity import command_sensitivity
 from neurotemplate.control.closed_loop import (
     build_closed_loop, build_control_loss, build_problem, power_term,
@@ -115,6 +116,8 @@ def train_control(cfg: ControlConfig,
     fill_reference_scale(objective, cfg, train_dfs)
     fill_start_box(cfg, dyn_sys, nm_mapping, train_dfs)
     norm_stats = extend_norm_stats(objective, cfg, sysid_stats)
+    check_schedules(cfg, nm_mapping, norm_stats,
+                    {"train": train_dfs, "dev": dev_dfs, "test": test_dfs})
     train_batches, dev_batches = build_loaders(
         cfg, sysid_cfg, nm_mapping, train_dfs, dev_dfs,
     )

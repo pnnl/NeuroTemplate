@@ -105,11 +105,13 @@ class ActuationMetrics:
     name: str
     mean_value: float      # mean commanded value
     mean_abs_du: float     # mean |Δ| between consecutive commands
-    frac_at_min: float     # share of steps sitting on the lower bound
-    frac_at_max: float     # share of steps sitting on the upper bound
-    frac_saturated: float  # share sitting on *either* bound
-    u_min: float           # the actuation bounds themselves, for context
+    frac_at_min: float     # share of steps on the lower limit in force at that step
+    frac_at_max: float     # share of steps on the upper limit in force at that step
+    frac_saturated: float  # share on *either* limit, forced steps excluded
+    u_min: float           # the fixed range, for context
     u_max: float
+    frac_forced: float = 0.0       # share of steps whose limits meet: no choice was left
+    frac_beyond_data: float = 0.0  # share of commands outside the training record's range
 
 
 @dataclass
@@ -266,14 +268,21 @@ def energy_metrics(power: torch.Tensor, step_hours: float,
 def actuation_metrics(
     u: torch.Tensor,
     u_names: list[str],
+    low: torch.Tensor,
+    high: torch.Tensor,
     u_min: torch.Tensor,
     u_max: torch.Tensor,
+    data_min: torch.Tensor,
+    data_max: torch.Tensor,
 ) -> list[ActuationMetrics]:
     """
     Args:
         u:      [batch, time, nu] commanded controls in physical units.
         u_names: names for the nu axis.
-        u_min/u_max: actuation bounds in physical units, one per control.
+        low/high: the limits in force at each step, shaped like `u`
+            (`policy.command_limits`).
+        u_min/u_max: the fixed range, one per control; its width sets the tolerance.
+        data_min/data_max: each control's range in the training record.
 
     Returns:
         One ActuationMetrics per control, in the order of u_names.
@@ -285,33 +294,40 @@ def actuation_metrics(
             f"u_names has {len(u_names)} entries but the control tensor has "
             f"nu={u.shape[-1]}"
         )
-    if u_min.shape != (len(u_names),) or u_max.shape != (len(u_names),):
-        raise ValueError(
-            f"u_min/u_max must have one entry per control ({len(u_names)}); "
-            f"got {tuple(u_min.shape)} and {tuple(u_max.shape)}"
-        )
+    for name, x in (("u_min", u_min), ("u_max", u_max), ("data_min", data_min),
+                    ("data_max", data_max)):
+        if x.shape != (len(u_names),):
+            raise ValueError(f"{name} must have one entry per control ({len(u_names)}); "
+                             f"got {tuple(x.shape)}")
+    if low.shape != u.shape or high.shape != u.shape:
+        raise ValueError(f"low/high must be shaped like u {tuple(u.shape)}; "
+                         f"got {tuple(low.shape)} and {tuple(high.shape)}")
 
-    u = u.detach().cpu()
-    u_min, u_max = u_min.detach().cpu(), u_max.detach().cpu()
+    u, low, high = (x.detach().cpu() for x in (u, low, high))
+    u_min, u_max, data_min, data_max = (
+        x.detach().cpu() for x in (u_min, u_max, data_min, data_max))
     tol = SATURATION_TOL * (u_max - u_min)
     du = (u[:, 1:, :] - u[:, :-1, :]).abs()
 
     results = []
     for j, name in enumerate(u_names):
-        at_min = u[:, :, j] <= u_min[j] + tol[j]
-        at_max = u[:, :, j] >= u_max[j] - tol[j]
+        uj = u[:, :, j]
+        # Limits that meet leave one command: forced, not a choice to sit at a bound.
+        forced = high[:, :, j] - low[:, :, j] <= tol[j]
+        at_min = ~forced & (uj <= low[:, :, j] + tol[j])
+        at_max = ~forced & (uj >= high[:, :, j] - tol[j])
+        beyond = (uj < data_min[j] - tol[j]) | (uj > data_max[j] + tol[j])
         results.append(ActuationMetrics(
             name=name,
-            mean_value=float(u[:, :, j].mean()),
+            mean_value=float(uj.mean()),
             mean_abs_du=float(du[:, :, j].mean()),
             frac_at_min=float(at_min.float().mean()),
             frac_at_max=float(at_max.float().mean()),
-            # Counted as an OR, not a sum: a degenerate box (u_min == u_max)
-            # puts every command on both bounds at once, and a "200% pinned"
-            # line reads as a bug rather than as the config error it is.
             frac_saturated=float((at_min | at_max).float().mean()),
             u_min=float(u_min[j]),
             u_max=float(u_max[j]),
+            frac_forced=float(forced.float().mean()),
+            frac_beyond_data=float(beyond.float().mean()),
         ))
     return results
 

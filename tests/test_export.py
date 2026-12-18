@@ -44,7 +44,7 @@ import torch
 from neurotemplate.export import dynamics as export_dynamics
 from neurotemplate.export.graphs import Step
 from neurotemplate.export.dynamics import export_model
-from neurotemplate.export.runtime import Model, check_reference
+from neurotemplate.export.runtime import Model, Policy, check_reference
 from neurotemplate.export.state import probe_state_slots
 from neurotemplate.export.trace import export_graph
 from neurotemplate.export.verify import Rollout
@@ -316,6 +316,23 @@ def test_trained_policy_exports_as_the_trained_policy(tmp_path, overrides, graph
         wrapped = policy_graph(policy.callable, inputs)(*physical)
         direct = policy.callable(*flat.values())
     assert torch.allclose(wrapped, direct, atol=1e-4)
+    if "control_bounds" in overrides:
+        _assert_a_crossed_band_is_refused(result.out_dir / "policy")
+
+
+def _assert_a_crossed_band_is_refused(policy_dir):
+    """The package refuses a step whose band floor sits above its ceiling, naming the
+    window, rather than issuing a command outside one side."""
+    from control_fixtures import HIGH, LOW
+    from neurotemplate.export.runtime import InfeasibleCommand, read_windows
+
+    policy = Policy(policy_dir)
+    windows = read_windows(policy_dir / "reference" / "inputs.csv", policy.inputs)
+    r = policy.inputs["r"]
+    low, high = r["columns"].index(LOW), r["columns"].index(HIGH)
+    windows["r"][1:2, :, low] = windows["r"][1:2, :, high] + 1.0
+    with pytest.raises(InfeasibleCommand, match=r"cross in .* at \(window.*\) \(1"):
+        policy.act_batch(windows)
 
 
 @pytest.mark.parametrize("graph_format, reads_d", [
@@ -404,7 +421,7 @@ def test_an_mpc_run_exports_a_planner_beside_its_surrogate(tmp_path):
     """`policy: mpc` ships no policy graph: the package plans through its own
     model/, in torch, and reproduces the trained planner's commands."""
     from control_fixtures import (
-        HIGH, LOW, TARIFF, full_setup, make_nm_mapping, make_tracking_plant,
+        HIGH, LOW, SETPT, TARIFF, full_setup, make_nm_mapping, make_tracking_plant,
     )
     from neurotemplate.control.closed_loop import build_closed_loop
     from neurotemplate.control.controller import build_controller
@@ -412,7 +429,7 @@ def test_an_mpc_run_exports_a_planner_beside_its_surrogate(tmp_path):
 
     future = {c: 4 for c in (TARIFF, LOW, HIGH, *make_nm_mapping()["D"])}
     s = full_setup(**{**_priced(0), "future": future}, policy="mpc", horizon="20m",
-                   solver={"max_iters": 5})
+                   solver={"max_iters": 5}, control_bounds={SETPT: [LOW, HIGH]})
     cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
     dyn_sys, plant = make_tracking_plant(sysid_cfg, nm)
     with pytest.raises(FileNotFoundError, match="torch format first"):
@@ -434,3 +451,4 @@ def test_an_mpc_run_exports_a_planner_beside_its_surrogate(tmp_path):
     spec = json.loads((result.out_dir / "policy" / "policy.json").read_text())
     assert spec["mpc"]["horizon"] == 4 and spec["mpc"]["power"]
     assert not (result.out_dir / "policy" / "policy.pt2").exists()
+    _assert_a_crossed_band_is_refused(result.out_dir / "policy")
