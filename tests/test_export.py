@@ -437,3 +437,11 @@ def test_an_mpc_run_exports_a_planner_beside_its_surrogate(tmp_path):
     spec = json.loads((result.out_dir / "policy" / "policy.json").read_text())
     assert spec["mpc"]["horizon"] == 4 and spec["mpc"]["power"]
     assert not (result.out_dir / "policy" / "policy.pt2").exists()
+
+    path = result.out_dir / "policy" / "reference" / "REFERENCE.json"
+    reference = json.loads(path.read_text())
+    for share in (0, -1, 1.01, float("nan"), float("inf"), True, None):
+        reference["tolerance"]["share"] = share
+        path.write_text(json.dumps(reference))
+        with pytest.raises(ValueError, match="MPC agreement share"):
+            check_reference(result.out_dir)

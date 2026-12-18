@@ -135,6 +135,11 @@ states of another shape or channel count, and a normalisation scale or
 tolerance that is not positive and finite. The refusal names the graph,
 the step or window, and the column or state index.
 
+The Python validator checks each fixture's row count and column names
+before comparing results. Only MPC policies can specify an agreement
+share, which must be greater than zero and at most one. If the fixture
+or its tolerances are damaged, regenerate the package from the saved run.
+
 The shipped `reference/` fixtures come from the trained torch model, not
 from the exported graphs. So `validate`, on the recipient's machine, checks
 the whole chain: trained model, export, runtime and platform. The fixture

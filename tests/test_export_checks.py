@@ -165,10 +165,11 @@ def _zero_tolerance(path):
     ("expected_output.csv", _ragged, r"row 1 has a different number of cells"),
     ("expected_output.csv", _truncate, r"has 1 rows; its REFERENCE.json promises 56"),
     ("expected_state.csv", _truncate, r"has 1 rows; its REFERENCE.json promises 56"),
+    ("example_input.csv", _add_nan_column, r"unexpected column"),
     ("example_input.csv", _truncate, r"has 1 rows; its REFERENCE.json promises 60"),
 ], ids=["nan output", "inf state", "missing output column", "narrow state", "zero tolerance",
         "extra nan channel", "repeated header", "ragged row", "short outputs",
-        "short state", "short inputs"])
+        "short state", "extra input", "short inputs"])
 def test_standalone_check_refuses_a_corrupted_fixture(package, tmp_path, file, corrupt, match):
     copy = tmp_path / "pkg"
     shutil.copytree(package, copy)
@@ -223,3 +224,38 @@ def test_standalone_check_refuses_a_truncated_policy_fixture(policy_package, tmp
         _edit_csv(copy / "policy" / "reference" / file, _truncate)
     with pytest.raises(ValueError, match="has 1 rows; its REFERENCE.json promises"):
         check_reference(copy)
+
+
+def test_output_named_state_has_its_own_tolerance(tmp_path):
+    from test_export import HISTORY_STEPS, uniform_past
+
+    mapping = {**MAPPING, "Y": ["state", "south T"]}
+    export(tmp_path, make_cfg(model="gru", past=uniform_past(mapping, HISTORY_STEPS)), mapping)
+    root = tmp_path / "pkg"
+    assert check_reference(root)[0].ok
+    path = root / "model" / "reference" / "REFERENCE.json"
+    reference = json.loads(path.read_text())
+    reference["tolerance"]["y"]["state"] = float("inf")
+    path.write_text(json.dumps(reference))
+    with pytest.raises(ValueError, match="output tolerance.*state"):
+        check_reference(root)
+
+
+def test_policy_refuses_extra_inputs(policy_package, tmp_path):
+    root = tmp_path / "pkg"
+    shutil.copytree(policy_package, root)
+    directory = root / "policy" / "reference"
+    _edit_csv(directory / "inputs.csv", _add_nan_column)
+    with pytest.raises(ValueError, match="unexpected column"):
+        check_reference(root)
+
+
+def test_non_mpc_policy_cannot_relax_agreement(policy_package, tmp_path):
+    root = tmp_path / "pkg"
+    shutil.copytree(policy_package, root)
+    path = root / "policy" / "reference" / "REFERENCE.json"
+    reference = json.loads(path.read_text())
+    reference["tolerance"]["share"] = 0.95
+    path.write_text(json.dumps(reference))
+    with pytest.raises(ValueError, match="Only an MPC"):
+        check_reference(root)
