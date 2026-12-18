@@ -10,7 +10,7 @@ good it is. Run every command from this folder. If `nt` is not found, put
    learning. Split one record in time order: four weeks, one and one is a
    fine start.
 
-   Each file has one row per timestep, evenly spaced, and a time column
+   Each file has one row per timestep (±10 seconds by default) and a time column
    named `timestamp`, `time`, `date` or `datetime`. If your files have
    different names or paths, just change the paths in `data.yaml`.
 

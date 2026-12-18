@@ -103,6 +103,8 @@ def load_trained_policy(run_id: str, run_dir=None, sysid_run_dir=None, device=No
     _, dyn_node, sysid_cfg, nm_mapping, sysid_stats = load_frozen_dynamics(
         cfg.sysid_run_id, cfg.run_dir if sysid_run_dir is None else sysid_run_dir,
         cfg.weights, device=cfg.device)
+    # The surrogate's timestep, which every file this run reads must share.
+    cfg.steps_per_hour = sysid_cfg.steps_per_hour
     norm_stats = extend_norm_stats(resolve_objective(cfg, nm_mapping), cfg,
                                    sysid_stats)
 

@@ -145,12 +145,12 @@ static void check_model(void)
         nt_model_step(&state, u_now, d_now);
         for (int i = 0; i < NT_MODEL_NY; i++) {
             double e = fabs((double)state.outputs[i] - cell(&expected, k, out_col[i]));
-            if (e > error[i]) error[i] = e;
+            if (isnan(e) || e > error[i]) error[i] = e;   /* a NaN is kept, and fails */
         }
 #if NT_MODEL_STATE > 0
         for (int i = 0; i < NT_MODEL_STATE; i++) {
             double e = fabs((double)state.hidden[i] - cell(&expected_state, k, i));
-            if (e > state_error) state_error = e;
+            if (isnan(e) || e > state_error) state_error = e;
         }
 #endif
     }
@@ -158,11 +158,11 @@ static void check_model(void)
     for (int i = 0; i < NT_MODEL_NY; i++) {
         printf("  model: %s: max |difference| %.2e (tolerance %.0e)\n",
                NT_MODEL_Y_COLUMNS[i], error[i], NT_MODEL_Y_TOLERANCE[i]);
-        if (error[i] > NT_MODEL_Y_TOLERANCE[i]) ok = 0;
+        if (!(error[i] <= NT_MODEL_Y_TOLERANCE[i])) ok = 0;
     }
     printf("  model: hidden state max |difference| %.2e (tolerance %.0e)\n",
            state_error, NT_MODEL_STATE_TOLERANCE);
-    if (state_error > NT_MODEL_STATE_TOLERANCE) {
+    if (!(state_error <= NT_MODEL_STATE_TOLERANCE)) {
         ok = 0;
         printf("  the hidden state disagrees: warm-up or step is wrong, not just the output layer\n");
     }
@@ -219,13 +219,13 @@ static void check_policy(void)
                       u);
         for (int i = 0; i < NT_POLICY_NU; i++) {
             double e = fabs((double)u[i] - cell(&expected, w, i));
-            if (e > error[i]) error[i] = e;
+            if (isnan(e) || e > error[i]) error[i] = e;   /* a NaN is kept, and fails */
         }
     }
     for (int i = 0; i < NT_POLICY_NU; i++) {
         printf("  policy: %s: max |difference| %.2e (tolerance %.0e)\n",
                NT_POLICY_U_COLUMNS[i], error[i], NT_POLICY_U_TOLERANCE[i]);
-        if (error[i] > NT_POLICY_U_TOLERANCE[i]) ok = 0;
+        if (!(error[i] <= NT_POLICY_U_TOLERANCE[i])) ok = 0;
     }
     check("policy matches policy/reference/", ok);
 }
