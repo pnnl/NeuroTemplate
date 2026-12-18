@@ -55,6 +55,7 @@ this filter and held inside boxes from the coarse error bars.
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -66,6 +67,16 @@ DTYPE = torch.float64
 #: in σ: far below any sensor, and enough that the filter's Riccati solve
 #: never divides by zero when the fit drives the sensor noise to nothing.
 SENSOR_FLOOR = 1e-10
+
+
+def supports_float64(device: torch.device) -> bool:
+    """Whether `device` holds float64 tensors, which the filter needs (Apple's
+    MPS does not)."""
+    try:
+        torch.zeros(1, dtype=DTYPE, device=device)
+    except TypeError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -85,16 +96,33 @@ class Network:
 
     def __post_init__(self):
         known = set(self.nodes) | {AMBIENT}
-        problems = [f"edge {e} names an unknown node" for e in self.edges
-                    if not set(e) <= known or e[0] == e[1]]
+        problems = [f"node {n!r} is listed twice" for n in _repeated(self.nodes)]
+        if AMBIENT in self.nodes:
+            problems.append(f"node {AMBIENT!r} is reserved for the outdoor temperature")
+        problems += [f"edge '{a}-{b}' names an unknown node" for a, b in self.edges
+                     if not {a, b} <= known or a == b]
+        problems += [f"edge '{a}-{b}' is listed twice (links are undirected)"
+                     for a, b in _repeated([tuple(sorted(e)) for e in self.edges])]
         problems += [f"input {c!r} enters unknown node {n!r}" for c, n in self.inputs
                      if n not in self.nodes]
-        if not any(AMBIENT in e for e in self.edges):
-            problems.append("no edge reaches ambient, so the network has no path to it")
+        problems += [f"parameter {k!r} is named twice (rename the node or column behind it)"
+                     for k in _repeated(self.parameter_names())]
+        unreached = [n for n in self.nodes if n not in _reachable(AMBIENT, self.edges)]
+        if unreached:
+            problems.append(f"node(s) {unreached} have no path to {AMBIENT}, so their "
+                            "steady state is undefined")
         problems += [f"pinned {k!r} is not a parameter" for k in self.pinned
                      if k not in self.parameter_names()]
+        problems += [f"pinned {k!r} must be a finite positive number; got {v!r}"
+                     for k, v in self.pinned.items() if not 0 < v < math.inf]
         if problems:
-            raise ValueError(f"network {self.name or self.nodes}: " + "; ".join(problems))
+            raise ValueError(f"network {(self.name or self.nodes)!r}: " + "; ".join(problems))
+        inner_edges = [e for e in self.edges if AMBIENT not in e]
+        unseen = [n for n in self.nodes if n not in _reachable(self.zone, inner_edges)]
+        if unseen:
+            warnings.warn(f"network {(self.name or self.nodes)!r}: node(s) {unseen} reach the "
+                          f"zone {self.zone!r} only through {AMBIENT}, which is fixed, so "
+                          "the sensor never sees them.", stacklevel=3)
 
     @property
     def zone(self) -> str:
@@ -110,6 +138,29 @@ class Network:
 
     def free_names(self) -> list[str]:
         return [k for k in self.parameter_names() if k not in self.pinned]
+
+
+def _repeated(items) -> list:
+    """The items that occur more than once, each once, in first-seen order."""
+    seen, repeated = set(), []
+    for item in items:
+        if item in seen and item not in repeated:
+            repeated.append(item)
+        seen.add(item)
+    return repeated
+
+
+def _reachable(start: str, edges) -> set[str]:
+    """Every node joined to `start` through `edges`, `start` included."""
+    reached, frontier = {start}, [start]
+    while frontier:
+        node = frontier.pop()
+        for a, b in edges:
+            for here, there in ((a, b), (b, a)):
+                if here == node and there not in reached:
+                    reached.add(there)
+                    frontier.append(there)
+    return reached
 
 
 @dataclass
@@ -653,12 +704,15 @@ def parse_declaration(decl: dict, name: str = "") -> tuple[Network, dict[str, tu
     def take(param, value, what):
         pair = value if isinstance(value, (list, tuple)) else [value, value]
         if (len(pair) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float))
-                                  for v in pair) or not 0 < pair[0] <= pair[1]):
-            problems.append(f"{what} must be a positive number or [low, high]; got {value!r}")
+                                  for v in pair) or not 0 < pair[0] <= pair[1] < math.inf):
+            problems.append(f"{what} must be a finite positive number or [low, high]; "
+                            f"got {value!r}")
         else:
             boxes[param] = (float(pair[0]), float(pair[1]))
 
     nodes = tuple(decl["nodes"])
+    if "sensor" in nodes:
+        problems.append("node 'sensor' is reserved: `noise.sensor` is the sensor's noise")
     for node, value in decl["nodes"].items():
         take(f"C_{node}", value, f"node {node!r}")
     edges = []
@@ -680,8 +734,9 @@ def parse_declaration(decl: dict, name: str = "") -> tuple[Network, dict[str, tu
     noise = {}
     for key in (*nodes, "sensor"):
         value = decl["noise"].get(key)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-            problems.append(f"noise {key!r} must be a positive number; got {value!r}")
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not 0 < value < math.inf):
+            problems.append(f"noise {key!r} must be a finite positive number; got {value!r}")
         else:
             noise["sigma_y" if key == "sensor" else f"sigma_{key}"] = float(value)
     extra = sorted(set(decl["noise"]) - {*nodes, "sensor"})

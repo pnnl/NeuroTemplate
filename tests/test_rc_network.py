@@ -457,3 +457,99 @@ def test_a_zone_without_scale_takes_its_one_heat_in_kw():
     assert zone_scale(room) == (None, ["sp", "blind"])
     spec["room"]["scale"] = {"blind": 2.0}
     assert zone_scale(build_blocks(mapping, spec)[0]) == ({"blind": 2.0}, [])
+
+
+# ── Declarations checked at setup (ticket 10) ───────────────────
+
+def _decl(nodes, edges, noise=None, inputs=None):
+    return {"nodes": nodes, "edges": edges, "inputs": inputs or {HEAT: {"Ti": 1.0}},
+            "noise": noise or {**{n: 0.1 for n in nodes}, "sensor": 0.05}}
+
+
+@pytest.mark.parametrize("decl, message", [
+    (_decl({"Ti": 1.0, "Tm": 10.0}, {"Ti-ambient": 2.0}),
+     r"node\(s\) \['Tm'\] have no path to ambient"),
+    (_decl({"Ti": 1.0, "Tm": 10.0}, {"Ti-Tm": 1.0, "Tm-Ti": 1.0, "Ti-ambient": 2.0}),
+     r"edge 'Ti-Tm' is listed twice"),
+    (_decl({"Ti": 1.0}, {"Ti-ambient": 2.0, "ambient-Ti": 2.0}),
+     r"edge 'Ti-ambient' is listed twice"),
+    (_decl({"Ti": 1.0, "y": 10.0}, {"Ti-y": 1.0, "Ti-ambient": 2.0}),
+     r"parameter 'sigma_y' is named twice"),
+    (_decl({"Ti": 1.0, "sensor": 10.0}, {"Ti-sensor": 1.0, "Ti-ambient": 2.0}),
+     r"node 'sensor' is reserved"),
+    (_decl({"Ti": [1.0, math.inf]}, {"Ti-ambient": 2.0}),
+     r"node 'Ti' must be a finite positive number"),
+    (_decl({"Ti": 1.0}, {"Ti-ambient": math.inf}),
+     r"edge 'Ti-ambient' must be a finite positive number"),
+    (_decl({"Ti": 1.0}, {"Ti-ambient": 2.0}, noise={"Ti": math.nan, "sensor": 0.05}),
+     r"noise 'Ti' must be a finite positive number"),
+    (_decl({"Ti": 1.0}, {"Ti-ambient": 2.0}, noise={"Ti": 0.1, "sensor": math.inf}),
+     r"noise 'sensor' must be a finite positive number"),
+])
+def test_a_broken_declaration_is_refused_naming_the_block_and_field(decl, message):
+    with pytest.raises(ValueError, match=r"network 'room'(.|\n)*" + message):
+        nw.parse_declaration(decl, "room")
+
+
+def test_a_repeated_key_in_a_declaration_file_is_refused(tmp_path):
+    from types import SimpleNamespace
+    from neurotemplate.modeling.blocks import declaration
+    path = tmp_path / "room.json"
+    path.write_text('{"nodes": {"Ti": 1.0}, "edges": {"Ti-ambient": 2.0, "Ti-ambient": 3.0},'
+                    f' "inputs": {{"{HEAT}": {{"Ti": 1.0}}}}, "noise": {{"Ti": 0.1, "sensor": 0.1}}}}')
+    block = SimpleNamespace(name="room", params={"rc_network": str(path)})
+    with pytest.raises(ValueError, match=r"block 'room'.*\['Ti-ambient'\] twice"):
+        declaration(block, "rc_network", "nt data ladder")
+
+
+def test_a_node_the_zone_reaches_only_through_ambient_is_flagged():
+    with pytest.warns(UserWarning, match=r"\['Te'\] reach the zone 'Ti' only through ambient"):
+        nw.parse_declaration(_decl({"Ti": 1.0, "Te": 5.0},
+                                   {"Ti-ambient": 2.0, "Te-ambient": 3.0}), "room")
+
+
+def test_a_branched_network_with_several_drives_round_trips_stable_and_psd():
+    """Ti with mass Tm, envelope Te and a second mass Tf off the envelope;
+    heat into Ti, sun into Ti and Te."""
+    decl = _decl({"Ti": 1.5, "Tm": [10.0, 30.0], "Te": [3.0, 9.0], "Tf": [2.0, 8.0]},
+                 {"Ti-Tm": [0.2, 0.8], "Ti-Te": [0.4, 1.6], "Te-ambient": [2.0, 8.0],
+                  "Ti-ambient": [1.5, 6.0], "Te-Tf": [0.5, 2.0]},
+                 inputs={HEAT: {"Ti": 1.0}, "sun": {"Ti": [0.001, 0.01], "Te": [0.001, 0.01]}})
+    net, boxes, noise = nw.parse_declaration(decl, "room")
+    values = {**nw.box_centres(boxes), **noise}
+    a = torch.zeros(len(net.free_names()), len(net.free_names()), dtype=nw.DTYPE)
+    fit = nw.Fit(net, values, 0.0, 1, 0, {k: 0.1 for k in net.free_names()}, a,
+                 [1.0] * 4, [0.1] * 4, [], True, 100.0, DT_H)
+    again, boxes_again, noise_again = nw.parse_declaration(nw.declaration(fit), "room")
+    assert again == net and noise_again == pytest.approx(noise)
+    assert all(lo <= values[k] <= hi for k, (lo, hi) in boxes_again.items())
+    a, b, q, r = nw.discrete_model(net, nw.as_tensors(values), DT_H)
+    poles = torch.linalg.eigvals(a)
+    assert torch.isfinite(poles).all() and poles.abs().max() < 1
+    assert torch.linalg.eigvalsh(q).min() > -1e-12 * q.abs().max()
+
+
+def test_an_rc_network_on_a_device_without_float64_is_refused_but_an_mlp_is_not(monkeypatch):
+    from neurotemplate.modeling import rc_network
+    from neurotemplate.modeling.dynamics import get_dynamics
+    from model_fixtures import model_cfg, unit_stats
+    monkeypatch.setattr(rc_network, "supports_float64", lambda device: False)
+    mapping = {"Y": ["zone"], "U": [HEAT], "D": ["out"], "t": ["sec_elapsed"]}
+    spec = {"room": {"Y": ["zone"], "U": [HEAT], "D": ["out"], "ambient": "out",
+                     "scale": {HEAT: 1.0},
+                     "params": {"rc_network": _decl({"Ti": 1.0}, {"Ti-ambient": 2.0})}}}
+
+    def build(model):
+        cfg = model_cfg(model=model, past={c: 0 for c in ("zone", HEAT, "out")},
+                        steps_per_hour=1 / DT_H)
+        return get_dynamics(cfg, mapping, unit_stats(mapping), block_spec=spec)
+
+    with pytest.raises(ValueError, match=r"block 'room'.*no float64.*device: cpu"):
+        build("rc_network")
+    build("mlp")
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="no Apple GPU")
+def test_apples_gpu_is_known_to_lack_float64():
+    assert not nw.supports_float64(torch.device("mps"))
+    assert nw.supports_float64(torch.device("cpu"))

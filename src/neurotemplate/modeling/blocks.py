@@ -416,9 +416,24 @@ def declaration(block: Block, family: str, fit: str) -> dict:
                          "skipped this block, its data cannot place one, so give the "
                          "block another `model`.")
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(), object_pairs_hook=_unique_keys)
     except json.JSONDecodeError as e:
         raise ValueError(f"{where}: {decl} is not valid JSON: {e}") from None
+    except _RepeatedKeys as e:
+        raise ValueError(f"{where}: {decl} lists {e} twice; JSON keeps only the last") from None
+
+
+class _RepeatedKeys(ValueError):
+    pass
+
+
+def _unique_keys(pairs: list) -> dict:
+    """A JSON object, refusing a key it lists twice (an edge, say)."""
+    keys = [k for k, _ in pairs]
+    repeated = sorted({k for k in keys if keys.count(k) > 1})
+    if repeated:
+        raise _RepeatedKeys(repeated)
+    return dict(pairs)
 
 
 def zone_scale(block: Block) -> tuple[Optional[dict[str, float]], list[str]]:
