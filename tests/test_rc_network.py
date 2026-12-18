@@ -632,8 +632,6 @@ def test_a_mode_the_parent_already_left_unresolved_does_not_bar_a_child():
     assert "unresolved modes 1 (parent 1)" in text and "unresolved modes 2 (parent 1)" in text
 
 
-# ── Termination and agreement across starts (ticket 19) ─────────
-
 def _ti_series(steps=300):
     net = Rung().network((HEAT,), None, (), {HEAT: 1.0})
     return net, _simulate(net, _truth(net), steps=steps, seed=3)
@@ -648,58 +646,21 @@ def test_a_capped_run_reports_the_cap_not_convergence():
     assert nw.fit(net, [series], max_iter=2).termination == "evaluation cap"
 
 
-def test_a_well_resolved_fit_agrees_across_saved_starts():
-    net, series = _ti_series()
-    starts = nw.perturbed_starts(net, None, 3, seed=1)
-    assert starts == nw.perturbed_starts(net, None, 3, seed=1) and starts[1] != starts[0]
-    result = nw.multistart(net, [series], starts)
-    assert result.agree is True and result.spread < 1e-3
-    assert all(f.termination in nw.LOCAL_STOPS for f in result.fits)
-    record = result.record()
-    assert record["agree"] is True and record["starts"][1]["start"] == starts[1]
-    assert {"termination", "objective", "grad_norm", "n_iter", "at_limit"} <= set(record["starts"][0])
-
-
 @pytest.mark.parametrize("observation, sensor_only", [(math.nan, False), (math.nan, True), (1e200, True)])
-def test_nonfinite_objectives_are_excluded_from_multistart(observation, sensor_only):
+def test_fit_rejects_nonfinite_objectives(observation, sensor_only):
     net, series = _ti_series()
     # A 1x1 Hessian need not raise on NaN, so the fit must check its endpoint.
     if sensor_only:
         net = replace(net, pinned={k: v for k, v in _truth(net).items() if k != "sigma_y"})
     series.y[50] = observation
-    result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 2))
-    assert result.fits == [None, None] and result.agree is None and result.best is None
-    record = json.loads(json.dumps(result.record(), allow_nan=False))
-    assert record["spread"] is None and record["best_log_likelihood"] is None
-    assert record["starts"] == [{"start": start, "finite": False} for start in result.starts]
+    with pytest.raises(nw.FitFailed):
+        nw.fit(net, [series])
 
 
-def test_only_a_finite_start_can_win_and_one_cannot_establish_agreement():
+def test_fit_rejects_a_nonfinite_initial_parameter():
     net, series = _ti_series()
-    result = nw.multistart(net, [series], [{"sigma_y": math.nan}, {}])
-    assert result.fits[0] is None
-    assert result.best is not None and result.best is result.fits[1]
-    assert result.agree is None
-    record = json.loads(json.dumps(result.record(), allow_nan=False))
-    assert record["starts"][0] == {"start": {"sigma_y": None}, "finite": False}
-    assert record["best_log_likelihood"] == result.best.log_likelihood
-
-
-def test_one_start_reports_unknown_agreement():
-    net, series = _ti_series()
-    assert nw.multistart(net, [series], nw.perturbed_starts(net, None, 1)).agree is None
-
-
-def test_local_stops_at_different_likelihoods_disagree_with_a_warning(monkeypatch):
-    """Each start stops on a tolerance, as at 5 min on the May record, yet
-    they land more than a likelihood unit apart."""
-    net, series = _ti_series()
-    ends = iter([7805.7, 4779.1, 8345.4])
-    monkeypatch.setattr(nw, "fit", lambda *args: _fit_stub(next(ends), 5, [RESOLVED]))
-    with pytest.warns(UserWarning, match=r"3 finite starts reach log-likelihoods 3566.3 apart.*each stopped on a tolerance"):
-        result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 3))
-    assert result.agree is False and result.best.log_likelihood == 8345.4
-    assert all(f.converged for f in result.fits)
+    with pytest.raises(nw.FitFailed):
+        nw.fit(net, [series], {"sigma_y": math.nan})
 
 
 def test_a_network_without_nodes_is_refused():
@@ -720,27 +681,3 @@ def test_the_record_holds_the_threshold_the_selection_used():
     selection = ladder.forward_select(fit_rung, solar=False, p_stop=0.9)
     test = ladder.decision_record(selection)[0]["test"]
     assert selection.chosen == "TiTm" and test["threshold"] == 0.9 and test["promoted"]
-
-
-def test_capped_starts_are_not_called_local_solutions(monkeypatch):
-    net, series = _ti_series()
-    with pytest.warns(UserWarning, match="3 of them hit a cap"):
-        result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 3, scale=0.5, seed=1),
-                               max_iter=2)
-    assert len(result.capped) == 3 and result.record()["capped"] == 3
-    capped = replace(_fit_stub(10.0, 5, [RESOLVED]), converged=False, termination="evaluation cap")
-    ends = iter([_fit_stub(0.0, 5, [RESOLVED]), capped])
-    monkeypatch.setattr(nw, "fit", lambda *args: next(ends))
-    with pytest.warns(UserWarning, match="1 of them hit a cap, so the spread may be unfinished"):
-        assert nw.multistart(net, [series], nw.perturbed_starts(net, None, 2)).agree is False
-
-
-def test_starts_report_how_far_each_parameter_moves(monkeypatch):
-    net, series = _ti_series()
-    stub = _fit_stub(0.0, 5, [RESOLVED])
-    ends = iter([replace(stub, network=net, values={k: 1.0 for k in net.free_names()}),
-                 replace(stub, network=net, values={k: 100.0 if k == "C_Ti" else 1.0
-                                                    for k in net.free_names()})])
-    monkeypatch.setattr(nw, "fit", lambda *args: next(ends))
-    result = nw.multistart(net, [series], nw.perturbed_starts(net, None, 2))
-    assert result.agree is True and result.parameter_ratios()["C_Ti"] == 100.0

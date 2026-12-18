@@ -416,9 +416,7 @@ class Fit:
     taus_se_h: list[float]
     #: One-step innovations per series, for the whiteness check.
     innovations: list[torch.Tensor]
-    #: The optimizer stopped on a tolerance, not a cap: a local stop only. It
-    #: says nothing of whether another start lands on the same answer (see
-    #: `multistart`).
+    #: The optimizer reached a tolerance before hitting a cap.
     converged: bool
     #: Hours of record the fit saw, summed over its series.
     record_h: float
@@ -565,115 +563,6 @@ def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] 
         raise FitFailed(f"{network.name}: non-finite likelihood at the fit")
     return replace(result, termination=termination, n_iter=int(state["n_iter"]),
                    grad_norm=grad_norm)
-
-
-# ── Agreement across starts ─────────────────────────────────────
-
-#: Starts whose best and worst log-likelihoods differ by more than this have
-#: not found one answer.
-SPREAD_TOLERANCE = 1.0
-
-
-def perturbed_starts(network: Network, start: Optional[dict[str, float]], n: int,
-                     scale: float = 1e-3, seed: int = 0) -> list[dict[str, float]]:
-    """`start` (over `default_start`), then `n − 1` copies with every value
-    multiplied by `exp(scale · z)`, z standard normal drawn from `seed`."""
-    base = default_start(network)
-    base.update({k: v for k, v in (start or {}).items() if k in base})
-    g = torch.Generator().manual_seed(seed)
-    starts = [base]
-    for _ in range(n - 1):
-        z = torch.randn(len(base), generator=g, dtype=DTYPE)
-        starts.append({k: v * math.exp(scale * float(zi)) for (k, v), zi in zip(base.items(), z)})
-    return starts
-
-
-@dataclass
-class Multistart:
-    """One network fitted from each of several saved starts. Diagnostic: the
-    ladder's own fit stands; `best` is reported, not substituted."""
-
-    network: Network
-    starts: list[dict[str, float]]
-    fits: list[Optional[Fit]]         # None where the fit failed (non-finite)
-    threads: int                      # torch's CPU threads during the fits
-    tolerance: float = SPREAD_TOLERANCE
-
-    @property
-    def valid(self) -> list[Fit]:
-        return [f for f in self.fits if f is not None]
-
-    @property
-    def best(self) -> Optional[Fit]:
-        return max(self.valid, key=lambda f: f.log_likelihood, default=None)
-
-    @property
-    def spread(self) -> float:
-        """Best minus worst log-likelihood over the valid fits."""
-        values = [f.log_likelihood for f in self.valid]
-        return max(values) - min(values) if values else math.nan
-
-    @property
-    def capped(self) -> list[Fit]:
-        """The valid fits that ran out of iterations or evaluations."""
-        return [f for f in self.valid if not f.converged]
-
-    def parameter_ratios(self) -> dict[str, float]:
-        """Largest over smallest value of each free parameter across the
-        valid fits: likelihoods can agree while a parameter does not."""
-        if not self.valid:
-            return {}
-        return {k: max(f.values[k] for f in self.valid) / min(f.values[k] for f in self.valid)
-                for k in self.network.free_names()}
-
-    @property
-    def agree(self) -> Optional[bool]:
-        """Whether the valid fits reach one likelihood; None (unknown) with
-        fewer than two."""
-        return None if len(self.valid) < 2 else self.spread <= self.tolerance
-
-    def record(self) -> dict:
-        """JSON-ready: the verdict, and each start with how its fit ended."""
-        def number(x):
-            return None if not math.isfinite(x) else x
-
-        starts = []
-        for start, fit in zip(self.starts, self.fits):
-            values = {k: number(v) for k, v in start.items()}
-            entry = {"start": values, "finite": fit is not None}
-            if fit is not None:
-                entry.update(termination=fit.termination, objective=-fit.log_likelihood,
-                             grad_norm=number(fit.grad_norm), n_iter=fit.n_iter,
-                             at_limit=at_limit(fit))
-            starts.append(entry)
-
-        best = self.best
-        return {"network": self.network.name, "threads": self.threads,
-                "tolerance": self.tolerance, "agree": self.agree,
-                "spread": number(self.spread), "capped": len(self.capped),
-                "parameter_ratios": self.parameter_ratios(),
-                "best_log_likelihood": None if best is None else best.log_likelihood,
-                "starts": starts}
-
-
-def multistart(network: Network, data: list[Series], starts: list[dict[str, float]],
-               max_iter: int = 300, tolerance: float = SPREAD_TOLERANCE) -> Multistart:
-    """`network` fitted from each start; warns when the fits disagree."""
-    fits = []
-    for start in starts:
-        try:
-            fits.append(fit(network, data, start, max_iter))
-        except FitFailed:
-            fits.append(None)
-    result = Multistart(network, starts, fits, torch.get_num_threads(), tolerance)
-    if result.agree is False:
-        ends = ("each stopped on a tolerance, but they found no one answer" if not result.capped
-                else f"{len(result.capped)} of them hit a cap, so the spread may be unfinished "
-                     "fits rather than different local solutions")
-        warnings.warn(f"{network.name}: {len(result.valid)} finite starts reach "
-                      f"log-likelihoods {result.spread:.1f} apart (> {tolerance:g}); {ends}.",
-                      stacklevel=2)
-    return result
 
 
 #: A log-parameter within this of `LOG_LIMIT` has run off to zero or infinity

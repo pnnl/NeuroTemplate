@@ -41,13 +41,6 @@ Start from the zone you declared in `2-rc-network.md`.
    The same record is saved in `ladder/decisions/<block>.json`. Then notes
    on anything the data couldn't pin down.
 
-   A fit that says it converged only stopped on its own. Whether a
-   slightly different start lands on the same answer is unknown until you
-   check: `--starts 4` refits every rung from four seeded starts and says
-   whether their likelihoods agree, and how far each parameter moves
-   (four times the fitting time; the choice and the file it wrote stay
-   the same).
-
 3. **Hold it against yours.** Save the network you wrote as JSON, from
    Python in this folder:
 

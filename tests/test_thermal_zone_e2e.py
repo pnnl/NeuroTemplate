@@ -103,12 +103,7 @@ def test_declare_ladder_thermostat_train(tmp_path, monkeypatch, capsys):
     saved = json.loads((tmp_path / "ladder" / "decisions" / "zone.json").read_text(encoding="utf-8"))
     assert saved["chosen"] == "TiTm" and saved["fit_grid_h"] > saved["forecast_grid_h"]
     assert all(line in card for line in decision_lines(saved["steps"]))
-    assert "Agreement across starts: unknown" in card and saved["multistart"] is None
-    nt(["data", "ladder", "--config", str(config), "-v", "--starts", "2"])
-    card = capsys.readouterr().out
-    saved = json.loads((tmp_path / "ladder" / "decisions" / "zone.json").read_text(encoding="utf-8"))
-    assert "TiTm: 2/2 starts finite" in card and len(saved["multistart"]["TiTm"]["starts"]) == 2
-    assert "widest parameter" in card and "only for the best eligible child" in card
+    assert "only for the best eligible child" in card
     # Records live apart, so `ladder/*.json` stays params (a block named `x.decisions` too).
     assert sorted(p.name for p in (tmp_path / "ladder").glob("*.json")) == ["zone.json"]
     repeated = tmp_path / "mine.json"
