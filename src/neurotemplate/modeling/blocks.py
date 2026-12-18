@@ -44,7 +44,7 @@ What a block owns
          other blocks' Y channels this block reads *as of this step*: the
          block runs after them, and each such column's rows mean what a U's
          do, row j held over the step from j to j + 1, the last row the
-         producer's fresh output. See `dynamics.BlockStack`.
+         producer's fresh output. See `dynamics.Blocks`.
   predicts
          whether this block's output is a change on the last row (`increment`) or
          the `value` itself. Absent means the run's `cfg.predicts`. A meter
@@ -186,7 +186,7 @@ class Block:
 
         `reads` is an ordinary input that sees the row before; a `driven_by`
         column is the same entry read one row later, its last row what its
-        producer wrote this step (see `dynamics.BlockStack`). An `rc_network`
+        producer wrote this step (see `dynamics.Blocks`). An `rc_network`
         takes `driven_by` columns only: its network says where each goes.
         """
         return tuple(self.y_idx) + tuple(sorted(self.reads))

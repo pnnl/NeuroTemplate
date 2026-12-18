@@ -6,8 +6,8 @@ Builds a single Neuromancer PenaltyLoss containing:
   2. Sampled gradient sign penalty — Neuromancer Loss
 
 All loss terms are proper Neuromancer objectives so they flow through
-Problem.forward() and show up with correct labels in the Trainer's
-output dict. The gradient penalty is train-only: it samples fresh random
+Problem.forward() and show up with correct labels in the output dict
+`common.fit` logs. The gradient penalty is train-only: it samples fresh random
 points on every call, so scoring it in eval would make dev_loss (and so
 the best checkpoint) noisy without measuring anything about the fit.
 """
@@ -85,7 +85,8 @@ def build_loss(
 
     # ── Sampled gradient sign penalty ───────────────────────────────
     #
-    # Samples random points in [0,1] input space, computes Jacobians,
+    # Samples random points in the normalised input space (gradient_sampling
+    # matches the run's norm_type; z_score by default), computes Jacobians,
     # and penalizes wrong-sign entries. Decoupled from System rollout.
     #
     # Uses Neuromancer's Loss class with input_keys=[] since it doesn't

@@ -182,7 +182,7 @@ options as the command line (`graph_format`, `exporter`, `onnx2c`, ...).
   why the ordinal head looks its levels up in floats only.
 - **A new stateful family exports for free** if it implements
   `rollout_state()` and `set_rollout_state(state)`, exposing its hidden
-  state as one `[batch, width]` tensor, the way `RCBlock` and `GRUBlock` do.
+  state as one `[batch, width]` tensor, the way `RCZone` and `GRUBlock` do.
 - **`--exporter legacy`** traces ONNX with TorchScript instead of
   `torch.export`, for the onnx and c formats. Torch has deprecated it. It
   traces much faster, which the test suite uses.

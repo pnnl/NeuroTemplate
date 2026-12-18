@@ -69,7 +69,7 @@ class _NormalizedNet(nn.Module):
     for less would otherwise see steps it never requested. The narrowing is a
     fixed permutation computed once at construction, applied with
     `index_select` against registered buffers — same discipline as
-    `BlockStack` (modeling/dynamics.py): no data-dependent control flow.
+    `Blocks` (modeling/dynamics.py): no data-dependent control flow.
 
     The net also reads the steps its rollout has left, τ, as `2 log τ / log N − 1`
     over the training horizon N, as in the amortized-weights paper: from 1 at the

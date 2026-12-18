@@ -96,6 +96,7 @@ one end-to-end pass per command sequence. It does not test report
 formatting, error-message wording or plots.
 
 NeuroTemplate runs on PyTorch alone. Its `Node`, `System`, `Problem`,
-`Trainer`, blocks and losses are in `neurotemplate/nm`: a trimmed copy of
+blocks and losses are in `neurotemplate/nm`: a trimmed copy of
 Neuromancer's, under Neuromancer's BSD-2 license, kept until the library's
-own rollout and training loop replace it. Don't grow it.
+own rollout replaces it. The training loop is already its own (`common.fit`).
+Don't grow it.

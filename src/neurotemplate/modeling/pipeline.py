@@ -371,7 +371,7 @@ def _run_physics_checks(
     cfg, dyn_sys, nm_mapping, norm_stats, synth_cfg, freq_s,
     plot_run_dir, logger, grad_masks=None,
 ) -> Optional[ScenarioOutcome]:
-    """Assert the three physics scenarios; plot their traces if plotting is on.
+    """Assert the four physics scenarios; plot their traces if plotting is on.
 
     Returns None when the use case opted out (`synth_cfg` hook returns None).
     """

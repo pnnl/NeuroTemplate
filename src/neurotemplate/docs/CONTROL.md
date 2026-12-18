@@ -54,7 +54,8 @@ raw 2-norm, 5, and not the mean, 3.5, that `norm: 1` gives. Being a mean, the
 value stays in the operand's units and does not grow with the window: a gain
 tuned on 48-step windows means the same on 96, where a raw 2-norm would grow
 by √2. A larger `norm` moves the value toward the window's worst step, 4 here,
-so at the same gain it weighs peaks more.
+so at the same gain it weighs peaks more. Gains from an MPC formulation that
+sums squares over the horizon do not carry over.
 
 The set of regulated outputs is derived from the `relu` and `nrelu` rows,
 and the reportcard scores bands and band changes against exactly those.

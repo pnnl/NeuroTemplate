@@ -5,7 +5,7 @@ A GRU block reads a flattened key-major history window (see `windows`), every
 column `steps` rows deep, and carries a hidden state so its memory can run past
 that window during a rollout. It implements the stateful-block protocol
 (`rollout_state` / `set_rollout_state`) that the System's reset and the ONNX
-export rely on, as `rc.RCBlock` does.
+export rely on, as `thermal.RCZone` does.
 """
 
 from typing import Optional
