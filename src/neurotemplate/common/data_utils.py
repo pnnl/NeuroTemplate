@@ -4,6 +4,7 @@ import warnings
 from pathlib import Path
 from typing import Optional, TypedDict
 
+import numpy as np
 import pandas as pd
 import torch
 from neurotemplate.common.data_file import TIME_NAMES, load_data_file
@@ -100,6 +101,7 @@ def get_data(path: str) -> tuple[pd.DataFrame, float]:
     # to undo this, run pd.to_datetime(1e9*df['time_sec'])+start_time
     df['sec_elapsed'] = [date.timestamp() for date in df.index]
     df['sec_elapsed'] -= df['sec_elapsed'].iloc[0]
+    df.attrs["path"] = str(path)   # for error messages that name the file
 
     return df, freq_seconds
 
@@ -205,11 +207,23 @@ def load_split(paths: list[str], name: str) -> tuple[list[pd.DataFrame], float]:
 
 
 def check_complete(dfs: list[pd.DataFrame], columns: list[str], name: str) -> None:
-    """Refuse a NaN in a column the run reads. A column it does not read may hold any."""
+    """Refuse a value in a column the run reads that is not a finite float32: a NaN,
+    an infinity, text, or a number too large for the tensors it becomes. A column the
+    run does not read may hold anything."""
     for i, df in enumerate(dfs):
-        holes = [c for c in columns if df[c].isna().any()]
-        if holes:
-            raise ValueError(f"NaNs in {name}[{i}], in columns the run reads: {holes}")
+        for column in columns:
+            numbers = pd.to_numeric(df[column], errors="coerce").to_numpy(dtype=np.float64)
+            with np.errstate(over="ignore"):
+                bad = ~np.isfinite(numbers.astype(np.float32))
+            if bad.any():
+                row = int(np.argmax(bad))
+                file = df.attrs.get("path", "")
+                raise ValueError(
+                    f"{name}[{i}] {file}: column {column!r} holds {df[column].iloc[row]!r} "
+                    f"at data row {row + 1} ({df.index[row]}), and {bad.sum()} such value(s) "
+                    "in all. Every column the run reads must hold finite numbers within "
+                    "float32 range (about ±3.4e38): repair the record, or stop reading "
+                    "that column.")
 
 
 @beartype
