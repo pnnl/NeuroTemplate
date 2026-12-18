@@ -35,7 +35,9 @@ The practice record has both: `Zone 1 Power` and `Price`.
        }
    ```
 
-   Add `Zone 1 Power` to `Y` in `data.yaml`, and retrain. Behind a
+   Add `Zone 1 Power` to `Y` in `data.yaml`, and retrain. Put the new
+   run's id in `sysid_run_id` in `control_configs/custom.yaml`: the model
+   from `7-first-controller.md` has no meter to price. Behind a
    thermostat, the meter takes `"driven_by": [HEAT]` instead: the heat the
    thermostat block predicts.
 
