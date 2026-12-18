@@ -6,7 +6,7 @@ The runtime reads only the contract fields: `format`, `graph_format`,
 `export_id`, `opset`, `verified`, the column lists, `history_steps`,
 `timestep_seconds` and `state.width`.
 Everything under `architecture` is documentation the runtime never reads —
-above all the 2R2C time constants from `RCBlock.describe()`, which are the
+above all the RC network's time constants from `RCZone.describe()`, which are the
 reason a grey-box model is worth trusting and which a graph hides. Do not
 "clean up" that duplication: it is the only place a consumer can read the
 physics without the training environment.

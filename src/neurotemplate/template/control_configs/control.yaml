@@ -4,8 +4,8 @@
 # objective, `losses` and `gains`, has no default: a run needs one.
 
 # ---- Sys-Id Model To Control Against -----------------------------------------
-# The model run to control against.
-# Empty: the latest finished one.
+# The model run to control against (required): its MLflow run id, from any
+# experiment.
 sysid_run_id: ''
 # Optional override for the run's artifacts directory.
 run_dir: null

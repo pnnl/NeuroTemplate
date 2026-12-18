@@ -97,3 +97,10 @@ def test_an_all_zero_window_does_not_poison_the_gradient():
     window_power_mean(h, 2.0).mean().backward()
     assert torch.isfinite(h.grad).all()
     assert h.grad[1, 1] > 0
+
+
+def test_the_control_docs_worked_rms_example():
+    # CONTROL.md: steps 3 and 4 below the band, norm 2 -> sqrt(12.5); norm 1 -> 3.5.
+    h = torch.tensor([[[3.0], [4.0]]])
+    assert float(window_power_mean(h, 2.0)) == pytest.approx(12.5 ** 0.5)
+    assert float(window_power_mean(h, 1.0)) == pytest.approx(3.5)

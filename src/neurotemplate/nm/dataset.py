@@ -10,7 +10,7 @@ from torch.utils.data.dataloader import default_collate
 
 class DictDataset(Dataset):
     """
-    Basic dataset compatible with the Trainer
+    A dict of equal-length tensors, batched with its split name.
     """
 
     def __init__(self, datadict, name='train'):

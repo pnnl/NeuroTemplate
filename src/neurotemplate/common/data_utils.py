@@ -5,6 +5,7 @@ import warnings
 from pathlib import Path
 from typing import Optional, TypedDict
 
+import numpy as np
 import pandas as pd
 import torch
 from neurotemplate.common.config import (
@@ -110,7 +111,7 @@ def get_data(path: str, timestep_tolerance_seconds: float = DEFAULT_TIMESTEP_TOL
                                   timestep_tolerance_seconds)
 
     df["sec_elapsed"] = (df.index - df.index[0]).total_seconds()
-
+    df.attrs["path"] = str(path)   # for error messages that name the file
     return df, freq_seconds
 
 
@@ -238,11 +239,27 @@ def load_split(paths: list[str], name: str, steps_per_hour: Optional[float] = No
 
 
 def check_complete(dfs: list[pd.DataFrame], columns: list[str], name: str) -> None:
-    """Refuse a NaN in a column the run reads. A column it does not read may hold any."""
+    """Refuse a value in a column the run reads that is not a finite float32: a NaN,
+    an infinity, text, a Boolean, or a number too large for the tensors it becomes. A column the
+    run does not read may hold anything."""
     for i, df in enumerate(dfs):
-        holes = [c for c in columns if df[c].isna().any()]
-        if holes:
-            raise ValueError(f"NaNs in {name}[{i}], in columns the run reads: {holes}")
+        source = f"{name}[{i}] {df.attrs.get('path', '')}".rstrip()
+        for column in columns:
+            if pd.api.types.is_bool_dtype(df[column]) and len(df):
+                raise ValueError(
+                    f"{source}: column {column!r} holds True/False in all data rows, "
+                    f"starting at data row 1 ({df.index[0]}). Write it as 1/0 in the record.")
+            numbers = pd.to_numeric(df[column], errors="coerce").to_numpy(dtype=np.float64)
+            with np.errstate(over="ignore"):
+                bad = ~np.isfinite(numbers.astype(np.float32))
+            if bad.any():
+                row = int(np.argmax(bad))
+                raise ValueError(
+                    f"{source}: column {column!r} holds {df[column].iloc[row]!r} "
+                    f"at data row {row + 1} ({df.index[row]}), and {bad.sum()} such value(s) "
+                    "in all. Every column the run reads must hold finite numbers within "
+                    "float32 range (about ±3.4e38): repair the record, or stop reading "
+                    "that column.")
 
 
 @beartype

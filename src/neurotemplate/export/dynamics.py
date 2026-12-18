@@ -36,7 +36,7 @@ from typing import Callable, Optional
 import pandas as pd
 import torch
 
-from neurotemplate.common.data_utils import check_timestep, frame_timestep, model_timestep_seconds
+from neurotemplate.common.data_utils import check_timestep, check_complete, frame_timestep, model_timestep_seconds
 from neurotemplate.export import ccode
 from neurotemplate.export.graphs import Step, WarmStart
 from neurotemplate.export.package import (
@@ -173,9 +173,7 @@ def _round_trip(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     missing = [c for c in columns if c not in frame.columns]
     if missing:
         raise KeyError(f"the split is missing mapped column(s) {missing}.")
-    if frame[columns].isna().any().any():
-        raise ValueError("the split has NaNs in mapped columns; a rollout over "
-                         "it has no defined answer.")
+    check_complete([frame], columns, "--data")
     buffer = io.StringIO()
     frame[columns].to_csv(buffer, float_format=FLOAT_FORMAT, index_label="timestamp")
     buffer.seek(0)

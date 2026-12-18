@@ -12,6 +12,7 @@ A fixed budget of `iters` steps, as in the amortized-weights paper's protocol:
     scale-invariant, so the division changes only what the clip means.
   - **Dev.** `EVALUATIONS` times, evenly spaced and at the last step, the dev set is
     scored and the best weights so far are kept. Training ends with them loaded.
+    Every window counts once, however the dev set splits into batches.
 """
 
 from __future__ import annotations
@@ -58,16 +59,27 @@ def schedule(iters: int) -> Callable[[int], float]:
     return share
 
 
+def _window_count(batch: dict) -> int:
+    """How many windows `batch` holds: the batch dimension, counted once."""
+    return next(v for v in batch.values() if isinstance(v, torch.Tensor)).shape[0]
+
+
 def _score_dev(problem, dev_batches: Iterable[dict], device) -> dict:
-    """The dev set's last batch's output, with the mean over its batches as `mean_dev_loss`."""
+    """Every scalar dev output, averaged over all dev windows (each batch's mean
+    weighted by its window count), with `dev_loss` copied as `mean_dev_loss`."""
     problem.eval()
+    totals, windows = {}, 0
     with torch.no_grad():
-        losses = []
         for batch in dev_batches:
             output = problem(move_to_device(batch, device))
-            losses.append(output["dev_loss"])
-    output["mean_dev_loss"] = torch.mean(torch.stack(losses))
-    return output
+            n = _window_count(batch)
+            windows += n
+            for key, value in output.items():
+                if isinstance(value, torch.Tensor) and value.dim() == 0:
+                    totals[key] = totals.get(key, 0.0) + value * n
+    means = {key: total / windows for key, total in totals.items()}
+    means["mean_dev_loss"] = means["dev_loss"]
+    return means
 
 
 def _loss_scale(loss: torch.Tensor) -> float:

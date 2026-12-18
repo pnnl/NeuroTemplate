@@ -13,7 +13,7 @@ That is the design decision the export rests on: a driver that holds no
 numeric logic is short in any language and cannot drift from this one.
 
 Two graphs, because cold start and warm step are structurally different:
-`RCBlock` and `GRUBlock` both branch in Python on whether they hold state, so
+`RCZone` and `GRUBlock` both branch in Python on whether they hold state, so
 a trace captures one branch or the other.
 
   WarmStart  (y, u, d)        -> (y_next, state)       the cold path: seeds

@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from neurotemplate.cli import main as nt
+from neurotemplate.control.config import ControlConfig
 
 ZONE, HEAT, POWER = "Zone 1 Temp", "Zone 1 Heat", "Zone 1 Power"
 COOL_SP, HEAT_SP = "Zone 1 Cooling SP", "Zone 1 Heating SP"
@@ -55,6 +56,23 @@ def _add_band() -> None:
 QUICK = ["--set", "iters=4", "--set", "plot=false"]
 
 
+def _refuses_without_a_run_id(argv: list[str]) -> None:
+    """`nt control train` and `train_control` both stop, before loading any model
+    or data, with an error naming the field and how to set it."""
+    from neurotemplate.control import train
+    def never(*args, **kwargs):
+        raise AssertionError("loaded before the run id was checked")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(train, "load_frozen_dynamics", never)
+        patch.setattr(train, "load_control_splits", never)
+        with pytest.raises(ValueError, match=r"sysid_run_id is required.*--set sysid_run_id="):
+            nt(argv)
+        cfg = ControlConfig(losses={"low": {"column": "Band Low", "target": ZONE,
+                                            "map": "relu", "norm": 1}}, gains={"low": 1.0})
+        with pytest.raises(ValueError, match=r"sysid_run_id is required.*custom\.yaml"):
+            train.train_control(cfg)
+
+
 @pytest.fixture
 def practice_project(tmp_path, monkeypatch):
     """`nt init`, then the project's own `guides/make_data.py`, run as guide 1 says."""
@@ -88,7 +106,11 @@ def test_the_guides_run_as_written_from_a_first_model_to_an_export(practice_proj
                      f"  too_hot: {{column: Band High, target: {ZONE}, map: nrelu, norm: 1}}\n"
                      f"  smooth: {{column: {HEAT}, map: first_difference, norm: 1}}\n"
                      "gains: {too_cold: 10.0, too_hot: 10.0, smooth: 0.1}\n")
-    nt(["control", "train", "--config", "custom", *QUICK])   # takes the latest model run
+    model_run = _latest_run()
+
+    # A finished model run is in the store, but a control run names its own.
+    _refuses_without_a_run_id(["control", "train", "--config", "custom", *QUICK])
+    nt(["control", "train", "--config", "custom", "--set", f"sysid_run_id={model_run}", *QUICK])
 
     # 8-export.md.
     nt(["export", "policy", "--run_id", _latest_run(), "--out", "delivery"])
@@ -109,4 +131,29 @@ def test_a_project_runs_on_column_roles_alone_and_a_controller_on_an_objective(
     }
     (practice_project / "control_configs/control.yaml").write_text(
         yaml.safe_dump(objective, allow_unicode=True))
-    nt(["control", "train", *QUICK])
+    nt(["control", "train", "--set", f"sysid_run_id={_latest_run()}", *QUICK])
+
+
+def test_a_named_older_model_run_in_another_experiment_is_the_plant(practice_project):
+    _add_band()
+    _assign({"Y": [ZONE], "U": [HEAT], "D": [OUTDOOR, SOLAR]})
+    nt(["model", "train", "--set", "exp=Older", *QUICK])
+    older = _latest_run()
+    nt(["model", "train", *QUICK])
+    assert _latest_run() != older
+
+    with open("control_configs/custom.yaml", "a") as custom:
+        custom.write("\nlosses:\n"
+                     f"  low: {{column: Band Low, target: {ZONE}, map: relu, norm: 1}}\n"
+                     "gains: {low: 1.0}\n")
+    _refuses_without_a_run_id(["control", "train", "--config", "custom", *QUICK])
+    nt(["control", "train", "--config", "custom", "--set", f"sysid_run_id={older}", *QUICK])
+    policy_run = _latest_run()
+
+    from neurotemplate.common.tracking import artifact_file
+    from neurotemplate.control.load import load_trained_policy
+    assert mlflow.get_run(policy_run).data.params["sysid_run_id"] == older   # logged
+    card = open(artifact_file(policy_run, "control_reportcard.md")).read()
+    assert f"sys-id run `{older}`" in card                                   # used
+    _, _, cfg, *_ = load_trained_policy(policy_run)
+    assert cfg.sysid_run_id == older                                         # reloaded
