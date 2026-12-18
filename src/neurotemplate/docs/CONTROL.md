@@ -16,15 +16,17 @@ A user who wants to compare to a rule can do that themselves.
 
 ## What you provide
 
-An objective, in `control_configs/custom.yaml`, run with `nt control train --config custom`.
-That and the column roles are all a run needs:
-the latest model run is its surrogate, and everything else is a default it prints. `nt docs config`
+An objective and the model run to control against (`sysid_run_id`), in
+`control_configs/custom.yaml`, run with `nt control train --config custom`.
+Those and the column roles are all a run needs: there is no default surrogate, and
+everything else is a default it prints. `nt docs config`
 lists every setting; `nt docs hooks` the hooks, all optional, of which `power_channels` is the one
 a `power` term needs. Column roles come from the surrogate, and the record from `data.yaml`.
 
 ```bash
-nt control train --set sysid_run_id=<another model run>
-nt control train --config debug   # 4 steps, to the end
+nt control train --config custom --set sysid_run_id=<model run id>
+# 4 steps, to the end:
+nt control train --config debug --set sysid_run_id=<model run id>
 ```
 
 ## The objective is a table over named columns
@@ -275,7 +277,8 @@ from neurotemplate.control.config import ControlConfig
 from neurotemplate.control.load import load_trained_policy
 from neurotemplate.control.train import train_control
 
-cfg = load_config("control_configs/custom.yaml", ControlConfig)
+cfg = load_config("control_configs/custom.yaml", ControlConfig,
+                  {"sysid_run_id": model_run_id})
 run = train_control(cfg)  # run.run_id, run.results (the test closed loop)
 policy_node, cl_system, cfg, sysid_cfg, nm_mapping, norm_stats = (
     load_trained_policy(run.run_id))

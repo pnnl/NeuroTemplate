@@ -5,6 +5,13 @@
 #
 #   nt control train --config custom
 #
+# The model run to control against has no default: add the line
+#
+#   sysid_run_id: <model run id>
+#
+# with the id `nt model train` printed, or pass
+# `--set sysid_run_id=<model run id>`.
+#
 # Each run prints what you set apart from the defaults it used. To keep one
 # change per run, copy this file to c01.yaml, c02.yaml, ... and run
 # `--config c01`.

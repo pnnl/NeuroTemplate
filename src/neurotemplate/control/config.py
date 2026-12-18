@@ -33,7 +33,7 @@ class ControlConfig(TimedWindows):
     """Knobs for loading a frozen surrogate and training a DPC policy."""
 
     # ── Sys-id model to control against ──────────────────────────
-    # The model run to control against. Empty: the latest finished one.
+    # The model run to control against (required): its MLflow run id, from any experiment.
     sysid_run_id: str = ""
     # Optional override for the run's artifacts directory.
     run_dir: Optional[str] = None
@@ -185,6 +185,12 @@ class ControlConfig(TimedWindows):
             POLICY_BOUND_METHODS, POLICY_NONLIN, policy_catalog,
         )
 
+        if not str(self.sysid_run_id or "").strip():
+            raise ValueError(
+                "sysid_run_id is required: the model run to control against. Set it "
+                "with `--set sysid_run_id=<model run id>`, or with a line "
+                "`sysid_run_id: <model run id>` in the control config "
+                "(control_configs/custom.yaml).")
         check_one_of(self, "policy", [*policy_catalog, "mpc"])
         check_one_of(self, "progress", list(PROGRESS_LEVELS))
         check_one_of(self, "policy_nonlin", list(POLICY_NONLIN))
