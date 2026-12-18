@@ -286,10 +286,39 @@ def resolve_objective(cfg, nm_mapping: dict[str, list[str]]) -> Objective:
     _require(not signed or cfg.power_unit is not None,
              f"losses {signed} bill power with its sign, which needs `power_unit` "
              f"declared ({list(KW_PER_UNIT)}) to convert the meter to the tariff's kWh.")
+    for term in (t for t in terms if t.signed):
+        _require(per_kwh(term.weight),
+                 f"losses[{term.name!r}] bills against {term.weight!r}, whose unit "
+                 f"{parse_column_unit(term.weight)!r} is not per kWh: a signed bill converts "
+                 "power to kW. Rescale the tariff to per kWh in your prep script.")
     return Objective(terms=terms, roles=roles, r_columns=r_columns,
                      bound_to=bound_to, bands=_bands(terms, nm_mapping),
                      version=cfg.objective_version,
                      kw_per_unit=None if cfg.power_unit is None else KW_PER_UNIT[cfg.power_unit])
+
+
+def per_kwh(weight: str) -> bool:
+    """Whether a weight is priced per kWh: its name states `.../kWh`, or no unit."""
+    unit = parse_column_unit(weight)
+    return unit is None or unit.replace(" ", "").endswith("/kWh")
+
+
+def differences_from_applied(term: LossTerm, objective: Objective) -> bool:
+    """Version 2 charges a command's first move against the last one applied. Any
+    other `first_difference` (an output, a disturbance, `power`) stays within the window."""
+    return (term.map == "first_difference" and objective.version >= 2
+            and objective.roles[term.column] == "U")
+
+
+def check_difference_horizon(objective: Objective, steps: int, label: str) -> None:
+    """Refuse a `first_difference` with nothing to difference over `steps` steps."""
+    for term in objective.terms:
+        if term.map == "first_difference" and steps < 2 \
+                and not differences_from_applied(term, objective):
+            raise ValueError(
+                f"losses[{term.name!r}] is a `first_difference` over a {steps}-step {label}, "
+                "which has no difference: only a command in objective_version 2 is "
+                "differenced against the last one applied. Lengthen the horizon.")
 
 
 def bound_columns(bounds: dict[str, list]) -> list[str]:

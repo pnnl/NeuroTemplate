@@ -27,7 +27,8 @@ from neurotemplate.nm.problem import Problem
 from neurotemplate.nm.loss import Loss, PenaltyLoss
 
 from neurotemplate.control.losses import (
-    POWER, LossTerm, apply_map, resolve_objective, window_power_mean,
+    POWER, LossTerm, apply_map, check_difference_horizon, differences_from_applied,
+    resolve_objective, window_power_mean,
 )
 from neurotemplate.control.windows import horizons, power_inputs, scored_series
 from neurotemplate.modeling.dynamics import make_reset_init
@@ -160,12 +161,22 @@ def build_window_objective(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
     return window_objective
 
 
+def build_term_values(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
+    """`rollout -> {term name: [batch]}`, each term's window value before its gain:
+    what the report prints beside the bill, on the same rollout."""
+    objective, _, term_value = _term_values(cfg, sysid_cfg, nm_mapping)
+    return lambda data: {term.name: term_value(term, data) for term in objective.terms}
+
+
 def _term_values(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
     """(objective, the rollout keys it reads, `term_value(term, data) ->
     [batch]`, one term's power mean per window, before its gain)."""
     objective = resolve_objective(cfg, nm_mapping)
     _, _, hmax = horizons(cfg, sysid_cfg)
     keys = ["yn", "U", "D"] + (["R"] if objective.r_columns else [])
+    check_difference_horizon(objective, cfg.horizon_steps, "horizon")
+    if cfg.test_horizon is not None:
+        check_difference_horizon(objective, cfg.test_horizon_steps, "test horizon")
 
     power = power_term(cfg, nm_mapping)
     if objective.reads_power and power is None:
@@ -180,25 +191,27 @@ def _term_values(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
     def series(name: str, data: dict, held: bool, lead: int = 0) -> torch.Tensor:
         """`name` over the scored horizon, [batch, P + lead]."""
         if name == POWER:
-            if lead:
-                raise ValueError(f"a `first_difference` of `{POWER}` has no earlier row.")
             return power(*power_inputs(data, hmax, objective.version))
         return scored_series(objective, name, data, hmax, nm_mapping, held, lead)
 
     def term_value(term: LossTerm, data: dict) -> torch.Tensor:
+        steps = data["yn"].shape[1] - hmax
+        if data["U"].shape[1] != hmax - 1 + steps:
+            raise ValueError(f"the rollout holds {data['U'].shape[1]} commands; its "
+                             f"{hmax - 1} applied and {steps} scored need "
+                             f"{hmax - 1 + steps}.")
         # A band is read at the end of the step, like the output it bounds; any other
         # D or reference column is held over the step (`windows.scored_steps`).
         held = term.target is None or objective.roles[term.target] != "Y"
-        # Version 2 differences the first command against the last one applied.
-        lead = int(term.map == "first_difference" and objective.version >= 2)
+        lead = int(differences_from_applied(term, objective))
         h = series(term.column, data, held, lead)
         if term.target is not None:
             h = h - series(term.target, data, held, lead)
         h = apply_map(h, term.map)
         if h.shape[1] == 0:
             raise ValueError(f"losses[{term.name!r}] is a `first_difference` over one step, "
-                             "which has no difference in objective_version 1: use 2, or "
-                             "a horizon of at least two steps.")
+                             "which has no difference: only a command in objective_version "
+                             "2 is differenced against the last one applied.")
         weight = None
         if term.weight is not None:
             weight = series(term.weight, data, held=True)

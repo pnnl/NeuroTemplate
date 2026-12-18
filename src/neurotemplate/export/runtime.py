@@ -421,13 +421,17 @@ class _Planner:
         self.bounds, self.terms = m["control_bounds"], m["terms"]
         # Packages exported before versioning planned on version 1's timing.
         self.version, self.kw_per_unit = m.get("objective_version", 1), m.get("kw_per_unit")
-        differences = any(t["map"] == "first_difference" for t in self.terms)
-        if differences and self.version >= 2 and self.hmax < 2:
-            raise ValueError("a version-2 first_difference needs the last applied command: "
-                             "hmax must be at least 2.")
-        if differences and self.version == 1 and self.horizon < 2:
-            raise ValueError("a version-1 first_difference over a one-step horizon has no "
-                             "difference to score.")
+        u_columns = set(spec["u_columns"])
+        for t in self.terms:
+            if t["map"] != "first_difference":
+                continue
+            if self._from_applied(t, u_columns):
+                if self.hmax < 2:
+                    raise ValueError("a version-2 first_difference of a command needs the "
+                                     "last applied command: hmax must be at least 2.")
+            elif self.horizon < 2:
+                raise ValueError(f"the first_difference {t['name']!r} over a one-step "
+                                 "horizon has no difference to score.")
         model_dir = policy_dir.parent / "model"
         model = _load_spec(model_dir / "model.json")
         if model["graph_format"] != "torch":
@@ -449,6 +453,9 @@ class _Planner:
         deadline = None if time_s is None else time.perf_counter() + time_s
         y, d = torch.from_numpy(feed["y"]), torch.from_numpy(feed["d"])
         applied = torch.from_numpy(feed["u_history"])
+        if applied.shape[1] != self.hmax - 1:
+            raise ValueError(f"u_history holds {applied.shape[1]} applied commands; the "
+                             f"planner needs the last {self.hmax - 1}.")
         r = torch.from_numpy(feed["r"]) if "r" in feed else None
         if previous is None:
             start = applied[:, -1:].expand(-1, self.horizon, -1)
@@ -491,6 +498,12 @@ class _Planner:
         with torch.no_grad():
             u = self._commands(best_share, r)
         return u[:, 0].numpy(), best_share
+
+    def _from_applied(self, term: dict, u_columns: set) -> bool:
+        """Version 2 differences a command from the last one applied
+        (`control.losses.differences_from_applied`)."""
+        return (term["map"] == "first_difference" and self.version >= 2
+                and term.get("column") in u_columns)
 
     def _commands(self, share, r):
         """The plan's commands, [batch, horizon, nu], inside every bound."""
@@ -554,7 +567,8 @@ class _Planner:
         total = 0.0
         for term in self.terms:
             band = term["target"] is not None and self.where.get(term["target"], ("",))[0] == "y"
-            lead = int(term["map"] == "first_difference" and self.version >= 2)
+            lead = int(self._from_applied(term, {c for c, (role, _) in self.where.items()
+                                                 if role == "u"}))
             h = named(term["column"], not band, lead)
             if term["target"] is not None:
                 h = h - named(term["target"], not band, lead)
