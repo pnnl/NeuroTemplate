@@ -94,7 +94,8 @@ def test_ensemble_seeds_three_reports_a_spread_without_disturbing_the_primary(tm
 
 class _Recorder:
     """Every training sampler's (file, row) window starts, one list per sampler
-    in the order the samplers are made, and every model `fit_dynamics` returns."""
+    in the order the samplers are made, and every model `fit_dynamics` returns.
+    Keyed by the sampler itself, which keeps it alive so no two share an id."""
 
     def __init__(self, monkeypatch, file_lengths: list[int]):
         self.streams, self.states = {}, []
@@ -104,7 +105,7 @@ class _Recorder:
         def recording(sampler):
             starts = draw_starts(sampler)
             files = np.searchsorted(offsets, starts.numpy(), side="right") - 1
-            self.streams.setdefault(id(sampler), []).extend(
+            self.streams.setdefault(sampler, []).extend(
                 zip(files.tolist(), (starts.numpy() - offsets[files]).tolist()))
             return starts
         monkeypatch.setattr(WindowSampler, "draw_starts", recording)
