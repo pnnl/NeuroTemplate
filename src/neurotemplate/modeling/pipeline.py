@@ -544,7 +544,8 @@ def run_summary_metrics(test_results: TestResults) -> dict[str, float]:
 # cfg.seed + ensemble_seeds - 1 (the primary, seed + 0, is trained by
 # train_and_evaluate itself) and reduces the per-seed results to an
 # EnsembleSpread. No block, family, or hook ever sees a seed — this loop
-# is the only place one is threaded, via the global RNG set_seeds() reseeds.
+# is the only place one is threaded: member i reseeds the global RNG and
+# trains on a config copy at seed + i, which seeds its batch sampler.
 
 
 def _tau_slow_by_channel(arch: dict) -> dict[str, float]:
@@ -629,9 +630,10 @@ def _run_ensemble_members(
         if cfg.progress != "silent":
             print(f"Training ensemble member {i + 1}/{cfg.ensemble_seeds} "
                   f"(seed={cfg.seed + i})...")
+        # The member's own seed reaches its batch sampler too, not just the global RNG.
         set_seeds(cfg.seed + i)
         dyn_sys, _ = fit_dynamics(
-            quiet_cfg,
+            replace(quiet_cfg, seed=cfg.seed + i),
             train_dfs=train_dfs, dev_dfs=dev_dfs,
             nm_mapping=nm_mapping, grad_masks=grad_masks, norm_stats=norm_stats,
             head_stack=head_stack, block_spec=block_spec, logger=None,
@@ -686,8 +688,12 @@ def train_and_evaluate(
     # Reseed here rather than trust the caller to have left the RNG at
     # cfg.seed: the ensemble loop below reseeds at cfg.seed + i for i > 0,
     # and the primary (i = 0) needs the same explicit contract rather than
-    # an implicit "whatever the caller last seeded".
-    set_seeds(cfg.seed)
+    # an implicit "whatever the caller last seeded". A random seed (-1) is
+    # resolved once, here, so every member derives from the same base.
+    cfg = replace(cfg, seed=set_seeds(cfg.seed))
+    logger.log_dict({"base_seed": cfg.seed,
+                     "member_seeds": [cfg.seed + i for i in range(cfg.ensemble_seeds)]},
+                    name="seeds.json")
     dyn_sys, best_dev_loss = fit_dynamics(
         cfg,
         train_dfs=train_dfs, dev_dfs=dev_dfs,
