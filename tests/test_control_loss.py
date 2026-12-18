@@ -57,16 +57,18 @@ def test_relu_bounds_from_below_and_nrelu_from_above():
     assert float(hot["comfort_lower_loss"]) == 0.0
 
 
-def test_a_first_difference_is_scored_per_unit_of_movement():
-    """A gain per °C of setpoint movement."""
-    s = full_setup(gains=_gains(du=1.0))
+@pytest.mark.parametrize("version", [2, 1])
+def test_a_first_difference_is_scored_per_unit_of_movement(version):
+    """A gain per °C of setpoint movement: version 2 from the last command applied,
+    version 1 (legacy) within the window."""
+    s = full_setup(gains=_gains(du=1.0), objective_version=version)
     cfg, nm = s["cfg"], s["nm"]
     _, _, hmax = horizons(cfg, s["sysid_cfg"])
     u = torch.randn(2, hmax - 1 + cfg.horizon_steps, 1)
     got = float(build_control_loss(cfg, s["sysid_cfg"], nm)(
         _data(s, 24.5, u=u))["du_loss"])
 
-    commands = u[:, hmax - 1:, 0]
+    commands = u[:, hmax - 1 - (version == 2):, 0]
     expected = (commands[:, 1:] - commands[:, :-1]).abs().mean()
     assert got == pytest.approx(float(expected), rel=1e-5)
 

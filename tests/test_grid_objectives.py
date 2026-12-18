@@ -17,7 +17,7 @@ from neurotemplate.control.closed_loop import (
 )
 from neurotemplate.control.losses import resolve_objective
 from neurotemplate.control.policy import build_policy
-from neurotemplate.control.windows import build_window_dict, horizons, scored_steps
+from neurotemplate.control.windows import build_window_dict, horizons, power_inputs
 from control_fixtures import (
     BAND_GAINS, BAND_LOSSES, POWER_LOSSES, TARIFF, TARIFF_SCALE, full_setup,
 )
@@ -52,12 +52,7 @@ def _power_of(s, out):
     """The scored-horizon power the loss terms all read."""
     import nt_control as hooks
     _, _, hmax = horizons(s["cfg"], s["sysid_cfg"])
-    return hooks.power_metric(
-        out["yn"][:, scored_steps("yn", hmax), :],
-        out["U"][:, scored_steps("U", hmax), :],
-        out["D"][:, scored_steps("D", hmax), :],
-        s["nm"],
-    )
+    return hooks.power_metric(*power_inputs(out, hmax, s["cfg"].objective_version), s["nm"])
 
 
 def _tariff_index(s):
@@ -73,7 +68,8 @@ def test_cost_is_the_tariff_weighted_mean_power():
     _, _, hmax = horizons(s["cfg"], s["sysid_cfg"])
     out = _rolled_out(s)
 
-    tariff = out["R"][:, hmax:, _tariff_index(s)]                  # $/kWh
+    # Start-held: the price in row hmax - 1 + k is charged for scored step k.
+    tariff = out["R"][:, hmax - 1:-1, _tariff_index(s)]            # $/kWh
     expected = (_power_of(s, out) * tariff).mean()
     assert _cost(s, out) == pytest.approx(float(expected.detach()), rel=1e-5)
 
