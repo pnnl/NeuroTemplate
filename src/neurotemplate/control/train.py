@@ -207,7 +207,8 @@ def train_control(cfg: ControlConfig,
         write_run_summary(
             logger, stage="control", config_path=config_path, cfg=cfg,
             metrics={"control_violation_rate": results.comfort_violation_rate,
-                     "control_mean_abs_du": results.mean_abs_du},
+                     **({} if results.mean_abs_du is None else
+                        {"control_mean_abs_du": results.mean_abs_du})},
         )
 
         # Push savedir (plots + reportcard) to MLflow before it is removed.

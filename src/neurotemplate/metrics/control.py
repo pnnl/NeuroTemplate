@@ -108,7 +108,8 @@ class ActuationMetrics:
     """
     name: str
     mean_value: float      # mean commanded value
-    mean_abs_du: float     # mean |Δ| between consecutive commands
+    mean_abs_du: Optional[float]   # mean |Δ| between consecutive commands; None: one
+                                   # command and no earlier one to move from
     frac_at_min: float     # share of steps sitting on the lower bound
     frac_at_max: float     # share of steps sitting on the upper bound
     frac_saturated: float  # share sitting on *either* bound
@@ -276,12 +277,15 @@ def actuation_metrics(
     u_names: list[str],
     u_min: torch.Tensor,
     u_max: torch.Tensor,
+    previous: Optional[torch.Tensor] = None,
 ) -> list[ActuationMetrics]:
     """
     Args:
         u:      [batch, time, nu] commanded controls in physical units.
         u_names: names for the nu axis.
         u_min/u_max: actuation bounds in physical units, one per control.
+        previous: [batch, 1, nu] the command applied before `u`, which the first move
+            is measured from; None: moves within `u` only. Bound shares read `u` alone.
 
     Returns:
         One ActuationMetrics per control, in the order of u_names.
@@ -302,7 +306,8 @@ def actuation_metrics(
     u = u.detach().cpu()
     u_min, u_max = u_min.detach().cpu(), u_max.detach().cpu()
     tol = SATURATION_TOL * (u_max - u_min)
-    du = (u[:, 1:, :] - u[:, :-1, :]).abs()
+    moves = u if previous is None else torch.cat([previous.detach().cpu(), u], dim=1)
+    du = (moves[:, 1:, :] - moves[:, :-1, :]).abs()
 
     results = []
     for j, name in enumerate(u_names):
@@ -311,7 +316,7 @@ def actuation_metrics(
         results.append(ActuationMetrics(
             name=name,
             mean_value=float(u[:, :, j].mean()),
-            mean_abs_du=float(du[:, :, j].mean()),
+            mean_abs_du=float(du[:, :, j].mean()) if du.shape[1] else None,
             frac_at_min=float(at_min.float().mean()),
             frac_at_max=float(at_max.float().mean()),
             # Counted as an OR, not a sum: a degenerate box (u_min == u_max)

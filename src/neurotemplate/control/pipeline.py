@@ -7,7 +7,7 @@ frozen, so the optimizer is built over requires_grad params only.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import perf_counter as tic
 from typing import Optional
@@ -16,7 +16,7 @@ import torch
 
 from neurotemplate.common.fit import fit
 
-from neurotemplate.common.data_utils import NormStats, axis_label
+from neurotemplate.common.data_utils import NormStats, axis_label, parse_column_unit
 from neurotemplate.common.progress import Progress
 from neurotemplate.metrics.rollout import metric_key
 from neurotemplate.metrics.card import RESULTS_DIR, write_reportcard as _write_reportcard
@@ -36,7 +36,7 @@ from neurotemplate.metrics.control import (
     response_to_dict,
 )
 from neurotemplate.control.losses import POWER, Objective, resolve_objective
-from neurotemplate.control.closed_loop import power_channels, power_term
+from neurotemplate.control.closed_loop import build_term_values, power_channels, power_term
 from neurotemplate.control.policy import control_box
 from neurotemplate.control.windows import (
     build_window_dict_multi,
@@ -56,12 +56,16 @@ class ControlResults:
     comfort_violation_rate: float      # pooled fraction of (channel, step) outside band
     comfort_mean_exceedance: float     # pooled mean excursion over ALL steps
     comfort: list[ComfortMetrics]      # per regulated channel
-    mean_abs_du: float                 # mean |ΔU| over every U column (physical units)
+    mean_abs_du: Optional[float]       # mean |ΔU| over every U column (physical units);
+                                       # None: one command, no earlier one
     actuation: list[ActuationMetrics]  # per-control effort + saturation
     response: list[JumpResponse]       # reaction to band jumps
     energy: Optional[EnergyMetrics]    # None if power_metric not implemented
     eval_time_s: float
     objective_version: int = 2         # the timing rule the scores were taken under
+    # Each term's mean window value on this rollout, before its gain: a signed row in
+    # the tariff's money per hour, any other in its operand's physical units.
+    terms: dict[str, float] = field(default_factory=dict)
 
 
 # ── Train (policy only) ──────────────────────────────────────────
@@ -217,12 +221,18 @@ def score_rollout(
 
     u_cols = nm_mapping["U"]
     U = out["U"][:, scored_steps("U", hmax), :]
-    mean_abs_du = (U[:, 1:, :] - U[:, :-1, :]).abs().mean().item()
+    # Version 2 measures the first move from the command applied before the window,
+    # as the objective does, whenever the window holds one.
+    previous = (out["U"][:, scored_steps("U", hmax, lead=1), :][:, :1]
+                if objective.version >= 2 and hmax >= 2 else None)
+    moves = U if previous is None else torch.cat([previous, U], dim=1)
+    mean_abs_du = ((moves[:, 1:] - moves[:, :-1]).abs().mean().item()
+                   if moves.shape[1] > 1 else None)
 
     # Per-control behaviour, in the same physical units as the commands. "At
     # bound" means the range the policy was squashed into.
     u_lo, u_hi = control_box(cfg, nm_mapping, norm_stats, device)
-    actuation = actuation_metrics(U, u_cols, u_lo, u_hi)
+    actuation = actuation_metrics(U, u_cols, u_lo, u_hi, previous)
     response = response_audit(
         y_ctrl, lower, upper, U, regulated, u_cols, u_lo, u_hi,
     )
@@ -251,6 +261,8 @@ def score_rollout(
         energy=energy,
         eval_time_s=eval_time_s,
         objective_version=objective.version,
+        terms={name: float(value.detach().mean())
+               for name, value in build_term_values(cfg, sysid_cfg, nm_mapping)(out).items()},
     )
 
 
@@ -273,9 +285,10 @@ def _flat_control_metrics(results: ControlResults) -> dict:
     flat = {
         f"{prefix}_violation_rate": results.comfort_violation_rate,
         f"{prefix}_mean_exceedance": results.comfort_mean_exceedance,
-        f"{prefix}_mean_abs_du": results.mean_abs_du,
         f"{prefix}_objective_version": results.objective_version,
     }
+    if results.mean_abs_du is not None:
+        flat[f"{prefix}_mean_abs_du"] = results.mean_abs_du
     for m in results.comfort:
         safe = metric_key(m.name)
         flat[f"{prefix}_{safe}_violation_rate"] = m.violation_rate
@@ -286,7 +299,8 @@ def _flat_control_metrics(results: ControlResults) -> dict:
         flat[f"{prefix}_{safe}_degree_hours"] = m.degree_hours
     for a in results.actuation:
         safe = metric_key(a.name)
-        flat[f"{prefix}_{safe}_mean_abs_du"] = a.mean_abs_du
+        if a.mean_abs_du is not None:
+            flat[f"{prefix}_{safe}_mean_abs_du"] = a.mean_abs_du
         flat[f"{prefix}_{safe}_frac_saturated"] = a.frac_saturated
     for r in results.response:
         safe = f"{metric_key(r.name)}_{r.direction}"
@@ -301,6 +315,8 @@ def _flat_control_metrics(results: ControlResults) -> dict:
         flat[f"{prefix}_frac_negative_power"] = results.energy.frac_negative
         for name, value in results.energy.weighted_energy.items():
             flat[f"{prefix}_{metric_key(name)}_weighted_energy"] = value
+        for name, value in results.terms.items():
+            flat[f"{prefix}_{metric_key(name)}_term"] = value
         for name, value in results.energy.bill.items():
             flat[f"{prefix}_{metric_key(name)}_bill"] = value
     return flat
@@ -312,6 +328,7 @@ def _control_metrics_dict(results: ControlResults) -> dict:
         "mean_exceedance": results.comfort_mean_exceedance,
         "mean_abs_du": results.mean_abs_du,
         "objective_version": results.objective_version,
+        "terms": results.terms,
         "comfort": comfort_to_dict(results.comfort),
         "actuation": actuation_to_dict(results.actuation),
         "response": response_to_dict(results.response),
@@ -373,10 +390,12 @@ def plot_closed_loop(
         for name in power_channels(hooks, nm_mapping)
     }
     power_signal = power_term(cfg, nm_mapping)
-    if power and power_signal is not None:
+    if power_signal is not None:
         how = "power_metric" if hasattr(hooks, "power_metric") else "sum of power_channels"
-        power[f"power ({how})"] = power_signal(
-            *power_inputs(out, hmax, objective.version)).detach().cpu()
+        meter_units = {parse_column_unit(name) for name in power}
+        unit = cfg.power_unit or (meter_units.pop() if len(meter_units) == 1 else None)
+        label = f"power ({how})" + ("" if unit is None else f" [{unit}]")
+        power[label] = power_signal(*power_inputs(out, hmax, objective.version)).detach().cpu()
 
     # Reference columns that are not a band edge — a tariff, a cap — on their
     # own axis. A price trace next to the power trace is how load shifting
@@ -403,7 +422,8 @@ def plot_closed_loop(
         )
     P = y.shape[1]
     steps = list(range(P))
-    dt_s = float(t_elapsed[0, 1] - t_elapsed[0, 0])
+    # The whole window's clock: a one-step horizon has a single scored stamp.
+    dt_s = float(out["t"][0, 1, 0] - out["t"][0, 0, 0])
     steps_per_hour = max(1, int(round(3600.0 / dt_s)))
     tick_steps = list(range(0, P, steps_per_hour))
     tick_labels = [str(i // steps_per_hour) for i in tick_steps]
@@ -471,7 +491,9 @@ def plot_closed_loop(
             ax2 = axes[2]
             for name, series in power.items():
                 ax2.plot(steps, series[w], label=name, lw=1.0)
-            ax2.set_ylabel(axis_label(norm_stats, list(power), "Power"))
+            units = {parse_column_unit(name) for name in power}
+            ax2.set_ylabel("Power" + (f" [{units.pop()}]" if len(units) == 1
+                                      and None not in units else ""))
             ax2.legend(fontsize=6, ncol=2)
             bottom_ax = ax2
         else:
