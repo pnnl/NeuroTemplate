@@ -8,6 +8,7 @@ from typing import Optional
 from neurotemplate.common.config import (
     DEFAULT_HORIZON_STEPS,
     DEFAULT_PAST_STEPS,
+    DEFAULT_TIMESTEP_TOLERANCE_SECONDS,
     PROGRESS_LEVELS,
     Time,
     TimedWindows,
@@ -33,7 +34,7 @@ class ControlConfig(TimedWindows):
     """Knobs for loading a frozen surrogate and training a DPC policy."""
 
     # ── Sys-id model to control against ──────────────────────────
-    # The model run to control against. Empty: the latest finished one.
+    # The model run to control against (required): its MLflow run id, from any experiment.
     sysid_run_id: str = ""
     # Optional override for the run's artifacts directory.
     run_dir: Optional[str] = None
@@ -45,6 +46,9 @@ class ControlConfig(TimedWindows):
     # names that are not the surrogate's — a comfort band, a tariff — are columns no role
     # claims in that record: they reach the policy and the loss, never the surrogate.
     data_file: str = "data.yaml"
+    # Maximum deviation of each timestamp interval from the nominal step, in seconds.
+    # Use 0 for exact spacing. Timestamps are never resampled.
+    timestep_tolerance_seconds: float = DEFAULT_TIMESTEP_TOLERANCE_SECONDS
     # Training windows per optimizer step.
     batch_size: int = 256
     # The same record against another band or tariff. Each file replaces the columns
@@ -185,6 +189,12 @@ class ControlConfig(TimedWindows):
             POLICY_BOUND_METHODS, POLICY_NONLIN, policy_catalog,
         )
 
+        if not str(self.sysid_run_id or "").strip():
+            raise ValueError(
+                "sysid_run_id is required: the model run to control against. Set it "
+                "with `--set sysid_run_id=<model run id>`, or with a line "
+                "`sysid_run_id: <model run id>` in the control config "
+                "(control_configs/custom.yaml).")
         check_one_of(self, "policy", [*policy_catalog, "mpc"])
         check_one_of(self, "progress", list(PROGRESS_LEVELS))
         check_one_of(self, "policy_nonlin", list(POLICY_NONLIN))

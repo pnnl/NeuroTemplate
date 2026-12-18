@@ -50,7 +50,7 @@ import torch
 from pandas import DataFrame
 
 from neurotemplate.common.data_utils import (
-    check_complete, get_data, get_data_splits, sliding_windows,
+    check_complete, get_data_splits, read_timestamped_csv, sliding_windows,
 )
 from neurotemplate.common.sampler import WindowSampler, fixed_batches
 from neurotemplate.modeling.dynamics import rc_network_zones
@@ -98,13 +98,17 @@ def _with_draw(path: str, records: list[DataFrame]) -> DataFrame:
     """The record `path`'s timestamps match, with every column they share replaced: the
     same weeks against another band or tariff. Matching no record is a refusal, and so
     is a column the record does not have, which could only be a typo."""
-    draw, _ = get_data(path)
+    # Exact index equality below also verifies the cadence against the checked record.
+    draw = read_timestamped_csv(path)
     for record in records:
         if record.index.equals(draw.index):
             stray = sorted(set(draw.columns) - set(record.columns))
             if stray:
                 raise ValueError(f"draw {path} has column(s) {stray} that its record does not.")
-            return record.assign(**{c: draw[c] for c in draw.columns if c != "sec_elapsed"})
+            overlaid = record.assign(**{c: draw[c] for c in draw.columns if c != "sec_elapsed"})
+            # The record's own columns are checked with it first, so a bad value here is the draw's.
+            overlaid.attrs["path"] = str(path)
+            return overlaid
     spans = [f"{r.index[0]} to {r.index[-1]} ({len(r)} rows)" for r in records]
     raise ValueError(f"draw {path} covers {draw.index[0]} to {draw.index[-1]} ({len(draw)} rows), "
                      f"which matches no training record: {spans}. A draw carries exactly its "

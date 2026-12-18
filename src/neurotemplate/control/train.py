@@ -32,7 +32,6 @@ from neurotemplate.modeling.experiment import resolve_device, set_seeds, set_thr
 
 from neurotemplate.control.config import ControlConfig
 from neurotemplate.control.load import load_frozen_dynamics
-from neurotemplate.control.load import latest_model_run
 from neurotemplate.control.losses import (
     extend_norm_stats, fill_reference_scale, resolve_objective,
 )
@@ -93,7 +92,6 @@ def train_control(cfg: ControlConfig,
 
     # Point MLflow at the sys-id tracking store *before* loading the run.
     load_mlflow().set_tracking_uri(cfg.location)
-    cfg.sysid_run_id = cfg.sysid_run_id or latest_model_run()
 
     dyn_sys, dyn_node, sysid_cfg, nm_mapping, sysid_stats = (
         load_frozen_dynamics(cfg.sysid_run_id, cfg.run_dir, cfg.weights,

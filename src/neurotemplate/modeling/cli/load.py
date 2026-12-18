@@ -63,6 +63,9 @@ def get_cli_args(argv) -> argparse.Namespace:
                         required=True,
                         help="Test CSV(s) to evaluate the model on. Single "
                              "path, comma-separated list, or JSON array.")
+    parser.add_argument("--timestep_tolerance_seconds", type=float, default=None,
+                        help="Allowed deviation per interval in seconds (default: saved setting, "
+                             "normally 10). Use 0 for exact spacing.")
     parser.add_argument("--grad_path", type=str, default=None,
                         help="Override grad_path for gradient penalty evaluation.")
     parser.add_argument("--plot_dir", type=str, default=None,
@@ -83,6 +86,8 @@ def main() -> None:
         run_id=args.run_id, run_dir=args.run_dir, weights=args.weights,
     )
 
+    if args.timestep_tolerance_seconds is not None:
+        cfg.timestep_tolerance_seconds = args.timestep_tolerance_seconds
     set_seeds(cfg.seed)
 
     grad_path_for_eval = args.grad_path or cfg.grad_path
@@ -107,7 +112,7 @@ def main() -> None:
 
     test_results, raw_dfs = evaluate_trained(
         cfg, dyn_sys, data_paths, norm_stats, nm_mapping,
-        synth_cfg, plot_run_dir,
+        synth_cfg, plot_run_dir, args.run_id,
     )
 
     print(f"Normalized RMSE: {test_results.normalized_rmse:.4f}")

@@ -49,10 +49,14 @@ class WindowSampler:
     def __iter__(self) -> WindowSampler:
         return self
 
-    def __next__(self) -> dict:
+    def draw_starts(self) -> torch.Tensor:
+        """The next batch's window starts, as rows of the concatenated records."""
         pick = torch.randint(len(self.starts), (self.batch_size,), generator=self.generator,
                              device=self.device)
-        starts = self.starts[pick]
+        return self.starts[pick]
+
+    def __next__(self) -> dict:
+        starts = self.draw_starts()
         batch = {}
         for key, x in self.data.items():
             rows = starts[:, None] + torch.arange(self.rows[key], device=self.device)[None, :]

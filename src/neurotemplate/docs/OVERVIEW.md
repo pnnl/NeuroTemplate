@@ -42,7 +42,7 @@ nt init my_app && cd my_app/
 # data/: train.csv, dev.csv, test.csv
 nt model train      # lists the record's columns for data.yaml
 nt model train      # with roles: ... --run_id <model_run>
-# control_configs/custom.yaml: your objective
+# control_configs/custom.yaml: your objective and sysid_run_id: <model_run>
 nt control train --config custom   # ... Finished control run: <policy_run>
 nt export model  --run_id <model_run> --data data/test.csv --out delivery
 nt export policy --run_id <policy_run> --out delivery
@@ -96,6 +96,7 @@ one end-to-end pass per command sequence. It does not test report
 formatting, error-message wording or plots.
 
 NeuroTemplate runs on PyTorch alone. Its `Node`, `System`, `Problem`,
-`Trainer`, blocks and losses are in `neurotemplate/nm`: a trimmed copy of
+blocks and losses are in `neurotemplate/nm`: a trimmed copy of
 Neuromancer's, under Neuromancer's BSD-2 license, kept until the library's
-own rollout and training loop replace it. Don't grow it.
+own rollout replaces it. The training loop is already its own (`common.fit`).
+Don't grow it.

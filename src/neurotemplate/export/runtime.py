@@ -35,6 +35,7 @@ import sys
 import time
 import warnings
 from dataclasses import dataclass
+from numbers import Real
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -628,11 +629,60 @@ def _power_mean(torch, h, q: float, weight):
 # ── reproducing the shipped reference ────────────────────────────
 
 
+def max_differences(name: str, expected, actual, labels: list[str],
+                    row: str = "step") -> np.ndarray:
+    """Each column's largest |actual - expected| over two `[rows, len(labels)]`
+    arrays, after refusing what cannot be compared: another shape (one that
+    would broadcast included), or a non-finite value or difference, named by
+    its row and column."""
+    expected = np.asarray(expected, dtype=np.float64)
+    actual = np.asarray(actual, dtype=np.float64)
+    shape = (len(expected), len(labels))
+    if expected.shape != shape or actual.shape != shape:
+        raise ValueError(f"{name}: cannot compare {actual.shape} with the expected "
+                         f"{expected.shape}: both must be [{row}s, {len(labels)}].")
+    with np.errstate(over="ignore", invalid="ignore"):   # refused just below
+        difference = np.abs(actual - expected)
+    for what, values in (("expected", expected), ("got", actual),
+                         ("difference", difference)):
+        bad = np.argwhere(~np.isfinite(values))
+        if len(bad):
+            i, j = bad[0]
+            raise ValueError(f"{name}: {what} is {values[i, j]} at {row} {i}, "
+                             f"{labels[j]} ({len(bad)} non-finite value(s)).")
+    return difference.max(axis=0, initial=0.0)
+
+
+def check_scales(name: str, scales: Mapping[str, float]) -> None:
+    """Refuse a normalisation scale or tolerance that is not positive and finite."""
+    bad = {c: s for c, s in scales.items() if not (
+        isinstance(s, Real) and not isinstance(s, bool) and np.isfinite(s) and s > 0)}
+    if bad:
+        raise ValueError(f"{name} must be positive and finite; got {bad}.")
+
+
+def state_labels(width: int) -> list[str]:
+    return [f"state[{i}]" for i in range(width)]
+
+
+#: The model graphs a rollout runs, for naming where a comparison failed.
+MODEL_GRAPHS = "model (warm_start graph at step 0, step graph after)"
+
+
 def read_csv(path: str | Path) -> tuple[list[str], dict[str, np.ndarray]]:
-    """A CSV whose first column is an index -> (index, {column: float64 array})."""
+    """A CSV whose first column is an index -> (index, {column: float64 array}).
+    Refuses a repeated column name or a row of another length than the header."""
     with open(path, newline="", encoding="utf-8") as f:
         rows = list(csv.reader(f))
+    if not rows or not rows[0]:
+        raise ValueError(f"{path} has no header.")
     header, body = rows[0], rows[1:]
+    if len(set(header)) != len(header):
+        raise ValueError(f"{path} repeats a column name: {header}.")
+    ragged = [i for i, row in enumerate(body) if len(row) != len(header)]
+    if ragged:
+        raise ValueError(f"{path}: row {ragged[0]} has a different number of cells than "
+                         f"the header ({len(ragged)} such row(s)).")
     index = [row[0] for row in body]
     columns = {name: np.array([float(row[i]) for row in body])
                for i, name in enumerate(header) if i > 0}
@@ -647,11 +697,34 @@ def window_columns(name: str, entry: Mapping) -> list[str]:
             for t in range(entry["steps"]) for column in entry["columns"]]
 
 
-def read_windows(path: str | Path, inputs: Mapping[str, Mapping]) -> dict[str, np.ndarray]:
+def _read_fixture(path: str | Path, columns: list[str], rows: int) -> dict[str, np.ndarray]:
+    """Check the fixture before selecting columns or reshaping windows."""
+    index, table = read_csv(path)
+    missing = [c for c in columns if c not in table]
+    extra = sorted(table.keys() - set(columns))
+    if missing or extra:
+        raise ValueError(f"{path} is missing column(s) {missing} and has unexpected "
+                         f"column(s) {extra}.")
+    if type(rows) is not int or rows <= 0 or len(index) != rows:
+        raise ValueError(f"{path} has {len(index)} rows; its REFERENCE.json promises {rows}.")
+    return table
+
+
+def _read_expected(path: Path, columns: list[str], rows: int) -> np.ndarray:
+    table = _read_fixture(path, columns, rows)
+    return np.column_stack([table[c] for c in columns])
+
+
+def read_windows(path: str | Path, inputs: Mapping[str, Mapping],
+                 rows: Optional[int] = None) -> dict[str, np.ndarray]:
     """Policy windows stored one per row (`policy/reference/inputs.csv`) ->
     `{input: [windows, steps, n]}` float32, ready for `Policy.act_batch`."""
-    _, table = read_csv(path)
-    return {name: np.stack([table[c] for c in window_columns(name, entry)], axis=1)
+    columns = {name: window_columns(name, entry) for name, entry in inputs.items()}
+    if rows is None:
+        _, table = read_csv(path)
+    else:
+        table = _read_fixture(path, [c for group in columns.values() for c in group], rows)
+    return {name: np.column_stack([table[c] for c in columns[name]])
                     .astype(np.float32).reshape(-1, entry["steps"], len(entry["columns"]))
             for name, entry in inputs.items()}
 
@@ -719,35 +792,52 @@ def check_reference(root: str | Path = ".") -> list[ReferenceCheck]:
 
 def _check_model(model_dir: Path) -> ReferenceCheck:
     model = Model(model_dir)
-    reference = json.loads((model_dir / "reference" / "REFERENCE.json").read_text(encoding="utf-8"))
-    _, frame = read_csv(model_dir / "reference" / "example_input.csv")
-    _, expected = read_csv(model_dir / "reference" / "expected_output.csv")
-    steps = len(next(iter(expected.values())))
+    reference_dir = model_dir / "reference"
+    reference = json.loads((reference_dir / "REFERENCE.json").read_text(encoding="utf-8"))
+    tolerance = reference["tolerance"]
+    check_scales("model/reference output tolerance", tolerance["y"])
+    check_scales("model/reference hidden tolerance", {"state": tolerance["state"]})
+    steps = reference["steps"]
+    frame = _read_fixture(reference_dir / "example_input.csv",
+                          model.y_columns + model.u_columns + model.d_columns,
+                          model.history_steps + steps)
+    expected = _read_expected(reference_dir / "expected_output.csv", model.y_columns, steps)
     outputs, hidden = model.rollout(frame, steps)
 
-    error = {c: float(np.abs(outputs[:, i] - expected[c]).max())
-             for i, c in enumerate(model.y_columns)}
+    worst = max_differences(f"{MODEL_GRAPHS} outputs", expected, outputs, model.y_columns)
+    error = dict(zip(model.y_columns, map(float, worst)))
     state_error = 0.0
     if model.state_width:
-        _, expected_state = read_csv(model_dir / "reference" / "expected_state.csv")
-        target = np.stack(list(expected_state.values()), axis=1)
-        state_error = float(np.abs(hidden - target).max())
-    tolerance = reference["tolerance"]
+        names = [f"{slot['block']}[{i}]" for slot in model.spec["state"]["slots"]
+                 for i in range(slot["width"])]
+        target = _read_expected(reference_dir / "expected_state.csv", names, steps)
+        state_error = float(max_differences(f"{MODEL_GRAPHS} state", target, hidden,
+                                            state_labels(model.state_width)).max())
     return ReferenceCheck("model", error, tolerance["y"], state_error, tolerance["state"])
 
 
 def _check_policy(policy_dir: Path) -> ReferenceCheck:
-    reference = json.loads((policy_dir / "reference" / "REFERENCE.json").read_text(encoding="utf-8"))
+    reference_dir = policy_dir / "reference"
+    reference = json.loads((reference_dir / "REFERENCE.json").read_text(encoding="utf-8"))
     policy = Policy(policy_dir)
-    actions = policy.act_batch(read_windows(policy_dir / "reference" / "inputs.csv",
-                                            policy.inputs))
-    _, expected = read_csv(policy_dir / "reference" / "expected_actions.csv")
-    differences = np.stack([np.abs(actions[:, i] - expected[c])
-                            for i, c in enumerate(policy.u_columns)], axis=1)
-    error = {c: float(differences[:, i].max()) for i, c in enumerate(policy.u_columns)}
     tolerance = reference["tolerance"]
+    check_scales("policy/reference tolerance", tolerance["u"])
+    if "mpc" in policy.spec:
+        share = tolerance.get("share")
+        if type(share) not in (int, float) or not 0 < share <= 1:
+            raise ValueError(f"MPC agreement share must be in (0, 1], got {share!r}.")
+    elif "share" in tolerance:
+        raise ValueError("Only an MPC policy can specify an agreement share.")
+
+    count = reference["windows"]
+    expected = _read_expected(reference_dir / "expected_actions.csv", policy.u_columns, count)
+    windows = read_windows(reference_dir / "inputs.csv", policy.inputs, count)
+    actions = policy.act_batch(windows)
+    worst = max_differences("policy commands", expected, actions, policy.u_columns, "window")
+    error = dict(zip(policy.u_columns, map(float, worst)))
     if "share" not in tolerance:
         return ReferenceCheck("policy", error, tolerance["u"])
+    differences = np.abs(actions - expected)
     within = (differences <= np.array([tolerance["u"][c] for c in policy.u_columns])).all(1)
     return ReferenceCheck("policy", error, tolerance["u"], share=float(within.mean()),
                           required_share=tolerance["share"])

@@ -16,15 +16,17 @@ A user who wants to compare to a rule can do that themselves.
 
 ## What you provide
 
-An objective, in `control_configs/custom.yaml`, run with `nt control train --config custom`.
-That and the column roles are all a run needs:
-the latest model run is its surrogate, and everything else is a default it prints. `nt docs config`
+An objective and the model run to control against (`sysid_run_id`), in
+`control_configs/custom.yaml`, run with `nt control train --config custom`.
+Those and the column roles are all a run needs: there is no default surrogate, and
+everything else is a default it prints. `nt docs config`
 lists every setting; `nt docs hooks` the hooks, all optional, of which `power_channels` is the one
 a `power` term needs. Column roles come from the surrogate, and the record from `data.yaml`.
 
 ```bash
-nt control train --set sysid_run_id=<another model run>
-nt control train --config debug   # 4 steps, to the end
+nt control train --config custom --set sysid_run_id=<model run id>
+# 4 steps, to the end:
+nt control train --config debug --set sysid_run_id=<model run id>
 ```
 
 ## The objective is a table over named columns
@@ -44,6 +46,16 @@ objective. `relu` makes a lower bound and `nrelu` an upper one, so the same
 column on both sides is a tracked schedule. The reductions do not depend on
 the horizon, and terms are in physical units by default, so a gain is an
 exchange rate per °C or per W. Gains therefore do not port between plants.
+
+**`norm` is a power mean per window**, `(mean_t |h|^q)^(1/q)`, then averaged
+over the batch's windows. With `norm: 2`, a window whose two scored steps sit
+3 °C and 4 °C below the band scores √((3² + 4²)/2) = √12.5 ≈ 3.54 °C: not the
+raw 2-norm, 5, and not the mean, 3.5, that `norm: 1` gives. Being a mean, the
+value stays in the operand's units and does not grow with the window: a gain
+tuned on 48-step windows means the same on 96, where a raw 2-norm would grow
+by √2. A larger `norm` moves the value toward the window's worst step, 4 here,
+so at the same gain it weighs peaks more. Gains from an MPC formulation that
+sums squares over the horizon do not carry over.
 
 The set of regulated outputs is derived from the `relu` and `nrelu` rows,
 and the reportcard scores bands and band changes against exactly those.
@@ -299,7 +311,8 @@ from neurotemplate.control.config import ControlConfig
 from neurotemplate.control.load import load_trained_policy
 from neurotemplate.control.train import train_control
 
-cfg = load_config("control_configs/custom.yaml", ControlConfig)
+cfg = load_config("control_configs/custom.yaml", ControlConfig,
+                  {"sysid_run_id": model_run_id})
 run = train_control(cfg)  # run.run_id, run.results (the test closed loop)
 policy_node, cl_system, cfg, sysid_cfg, nm_mapping, norm_stats = (
     load_trained_policy(run.run_id))

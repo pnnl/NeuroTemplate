@@ -53,7 +53,9 @@ from neurotemplate.export import ccode
 from neurotemplate.export.package import (
     FLOAT_FORMAT, check_graph_format, install, provenance, write_graph, write_json,
 )
-from neurotemplate.export.runtime import Policy, window_columns
+from neurotemplate.export.runtime import (
+    Policy, check_scales, max_differences, window_columns,
+)
 from neurotemplate.export.spec import FORMAT, opset
 from neurotemplate.export.verify import AGREEMENT_TOL, REPRODUCE_TOL
 
@@ -301,8 +303,10 @@ def export_policy(*, policy_node, cl_system, cfg, sysid_cfg,
 
         named = {GRAPH_NAMES[key]: x.numpy() for key, x in physical.items()}
         actions = Policy(policy_dir).act_batch(named)
-        error = {c: float(np.abs(actions[:, i] - reference[:, i]).max())
-                 for i, c in enumerate(nm_mapping["U"])}
+        check_scales("command stretch", u_stretch)
+        worst = max_differences("policy graph commands" if mpc is None else "MPC plans",
+                                reference, actions, nm_mapping["U"], "window")
+        error = dict(zip(nm_mapping["U"], map(float, worst)))
         stretch = np.array([u_stretch[c] for c in nm_mapping["U"]])
         within = (np.abs(actions - reference) / stretch <= AGREEMENT_TOL).all(1).mean()
         if mpc is None and within < 1 or within < MPC_AGREEMENT_SHARE:

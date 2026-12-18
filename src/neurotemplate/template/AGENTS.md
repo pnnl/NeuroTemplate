@@ -54,8 +54,8 @@ The data cannot say these; ask before the first real run:
   width.
 - **Read every result against something**: the previous run, the best plan,
   persistence. Expect a couple of attempts before a number means what you think.
-- **A control run takes the latest model run** unless `sysid_run_id` names another.
-  Keep each run id.
+- **A control run names its model run**: `sysid_run_id` is required, in the config or
+  as `--set sysid_run_id=<model run id>`. Keep each run id.
 - **A trained run reloads with the hooks file it trained with.** Editing a hook
   changes the next run, never a finished one.
 - **Data prep is yours.** The loader refuses a gap or a ragged timestamp rather

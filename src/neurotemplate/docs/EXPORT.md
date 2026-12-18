@@ -109,6 +109,12 @@ which carried the exporting machine's file paths.
 
 ## Checked before anything is written
 
+- **The timestep.** Each interval must match the model's step within the
+  saved tolerance (default ±10 seconds). Both export commands accept
+  `--timestep_tolerance_seconds`. For example, use `--timestep_tolerance_seconds 0`
+  for exact spacing. In Python, `export_model(..., timestep_tolerance_seconds=2)`
+  allows two seconds of deviation for each interval and the optional
+  `timestep_seconds` argument. The package always records the trained step.
 - **A model** is rolled out over every row of `--data`, a held-out split,
   once by the trained system and once by the staged package through its
   own runtime. For C, that means the generated code, compiled. The export
@@ -131,6 +137,17 @@ which carried the exporting machine's file paths.
   it leaves the entire output array unchanged and returns the first
   invalid command's index plus one. Check the status before using the
   array. Re-export and recompile callers that used the old void signature.
+
+Before any of these comparisons, the export and `validate` refuse what
+cannot be compared: a NaN or infinity in either side, outputs or hidden
+states of another shape or channel count, and a normalisation scale or
+tolerance that is not positive and finite. The refusal names the graph,
+the step or window, and the column or state index.
+
+The Python validator checks each fixture's row count and column names
+before comparing results. Only MPC policies can specify an agreement
+share, which must be greater than zero and at most one. If the fixture
+or its tolerances are damaged, regenerate the package from the saved run.
 
 The shipped `reference/` fixtures come from the trained torch model, not
 from the exported graphs. So `validate`, on the recipient's machine, checks
@@ -190,7 +207,7 @@ options as the command line (`graph_format`, `exporter`, `onnx2c`, ...).
   why the ordinal head looks its levels up in floats only.
 - **A new stateful family exports for free** if it implements
   `rollout_state()` and `set_rollout_state(state)`, exposing its hidden
-  state as one `[batch, width]` tensor, the way `RCBlock` and `GRUBlock` do.
+  state as one `[batch, width]` tensor, the way `RCZone` and `GRUBlock` do.
 - **`--exporter legacy`** traces ONNX with TorchScript instead of
   `torch.export`, for the onnx and c formats. Torch has deprecated it. It
   traces much faster, which the test suite uses.

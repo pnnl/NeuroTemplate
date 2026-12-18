@@ -3,7 +3,8 @@
 A controller learns to set the U columns so the model's predictions do what
 you ask: here, hold a zone inside a comfort band without jumpy commands. It
 practices on the model, not on the building, so start from a trained model
-you trust (`1-first-model.md`). It uses the latest one.
+you trust (`1-first-model.md`), and name it: keep the run id `nt model train`
+prints.
 
 1. **Add the band to your data**, if it isn't there. The objective reads its
    limits from columns, so add them to all three files when you prepare the
@@ -32,6 +33,8 @@ you trust (`1-first-model.md`). It uses the latest one.
      smooth: {column: Zone 1 Heat, map: first_difference, norm: 1}
    gains: {too_cold: 10.0, too_hot: 10.0, smooth: 0.1}
    ```
+
+   and set `sysid_run_id: <model run id>` there to the model it trains on.
 
    Each line is a cost. `relu` costs the zone going below its column,
    `nrelu` going above it, and `first_difference` each change in a command.

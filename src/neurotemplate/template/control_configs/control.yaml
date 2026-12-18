@@ -4,8 +4,8 @@
 # objective, `losses` and `gains`, has no default: a run needs one.
 
 # ---- Sys-Id Model To Control Against -----------------------------------------
-# The model run to control against.
-# Empty: the latest finished one.
+# The model run to control against (required): its MLflow run id, from any
+# experiment.
 sysid_run_id: ''
 # Optional override for the run's artifacts directory.
 run_dir: null
@@ -18,6 +18,9 @@ weights: null
 # columns no role claims in that record: they reach the policy and the loss,
 # never the surrogate.
 data_file: data.yaml
+# Maximum deviation of each timestamp interval from the nominal step, in
+# seconds. Use 0 for exact spacing. Timestamps are never resampled.
+timestep_tolerance_seconds: 10.0
 # Training windows per optimizer step.
 batch_size: 256
 # The same record against another band or tariff. Each file replaces the columns

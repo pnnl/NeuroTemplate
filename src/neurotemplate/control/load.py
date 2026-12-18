@@ -60,21 +60,6 @@ def load_frozen_dynamics(
     return dyn_sys, dyn_node, sysid_cfg, nm_mapping, norm_stats
 
 
-def latest_model_run() -> str:
-    """The most recent finished sys-id run in the tracking store. Only those log
-    `norm_type`, so it tells them from the control runs beside them."""
-    from neurotemplate.common.tracking import load_mlflow
-    runs = load_mlflow().search_runs(search_all_experiments=True,
-                              filter_string="attributes.status = 'FINISHED'",
-                              order_by=["attributes.start_time DESC"])
-    if "params.norm_type" in runs.columns:
-        models = runs[runs["params.norm_type"].notna()]
-        if len(models):
-            return models.iloc[0]["run_id"]
-    raise ValueError("No finished model run in this tracking store: run `nt model train`, or "
-                     "set sysid_run_id.")
-
-
 def load_trained_policy(run_id: str, run_dir=None, sysid_run_dir=None, device=None):
     """Rebuild a trained control run's policy and closed loop, weights loaded.
 
@@ -103,6 +88,8 @@ def load_trained_policy(run_id: str, run_dir=None, sysid_run_dir=None, device=No
     _, dyn_node, sysid_cfg, nm_mapping, sysid_stats = load_frozen_dynamics(
         cfg.sysid_run_id, cfg.run_dir if sysid_run_dir is None else sysid_run_dir,
         cfg.weights, device=cfg.device)
+    # The surrogate's timestep, which every file this run reads must share.
+    cfg.steps_per_hour = sysid_cfg.steps_per_hour
     norm_stats = extend_norm_stats(resolve_objective(cfg, nm_mapping), cfg,
                                    sysid_stats)
 

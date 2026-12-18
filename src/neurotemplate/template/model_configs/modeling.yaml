@@ -6,6 +6,9 @@
 # The record and its column roles (`common.data_file`). With several files in a
 # split, windows are pooled and no rollout window spans two files.
 data_file: data.yaml
+# Maximum deviation of each timestamp interval from the nominal step, in
+# seconds. Use 0 for exact spacing. Timestamps are never resampled.
+timestep_tolerance_seconds: 10.0
 # Optional JSON mapping used by data_utils.get_grad_masks (None disables grads).
 grad_path: null
 # Training windows per optimizer step.
