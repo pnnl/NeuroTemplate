@@ -218,8 +218,12 @@ failed: it issues no command (NaN in the rollout; the reportcard counts these), 
 and its batch-mates plan as they would alone. A window that went nonfinite after a finite plan commands
 that earlier plan, and the reportcard says how often. Exported, `Policy.act` raises `PlanFailed`;
 `Policy.act_batch` returns NaN for a failed window, and `Policy.status` gives each window's
-`patience`, `max_iters`, `deadline` or `failed` (`Policy.diverged` the earlier-plan case). `nt control gap`
-leaves out a window no start scored finitely, from both rows, and says how many.
+`patience`, `max_iters`, `deadline` or `failed` (`Policy.diverged` the earlier-plan case).
+
+A missing command or nonfinite comfort outcome makes the pooled violation rate unavailable.
+`nt control gap` compares only windows with finite controller commands, a finite controller
+objective and at least one finite plan. It reports how many windows both rows share and counts
+controller and plan failures separately. If no pairs remain, the comparison stops with an error.
 
 Training stops at a NaN or infinite training loss or gradient before the update, naming the step, with the
 weights from the step before (`NonfiniteUpdate`). A nonfinite dev loss, -inf included, is never kept as best.

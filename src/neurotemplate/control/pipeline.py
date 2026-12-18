@@ -202,18 +202,18 @@ def score_rollout(
     device = sysid_cfg.device
 
     y_ctrl, lower, upper = band_trajectories(objective, out, hmax, nm_mapping)
+    u_cols = nm_mapping["U"]
+    U = out["U"][:, scored_steps("U", hmax), :]
+    # A missing command invalidates the transition even if the plant ignored it.
+    y_ctrl = y_ctrl.masked_fill(~torch.isfinite(U).all(dim=-1, keepdim=True), torch.nan)
     step_hours = hours_per_step(out["t"][:, scored_steps("t", hmax), :])
     comfort = comfort_metrics(y_ctrl, lower, upper, regulated, step_hours)
     # Two pooled headline numbers across all regulated channels. The rate is
     # what an operator asks about; the exceedance is what to tune on, because a
     # threshold count saturates and, scored against a surrogate rather than the
     # plant, its argmin can select a substantially worse controller.
-    excursion = (lower - y_ctrl).clamp_min(0.0) + (y_ctrl - upper).clamp_min(0.0)
-    violation_rate = (excursion > 0).float().mean().item()
-    mean_exceedance = excursion.mean().item()
-
-    u_cols = nm_mapping["U"]
-    U = out["U"][:, scored_steps("U", hmax), :]
+    violation_rate = sum(m.violation_rate for m in comfort) / len(comfort)
+    mean_exceedance = sum(m.mean_exceedance for m in comfort) / len(comfort)
     mean_abs_du = (U[:, 1:, :] - U[:, :-1, :]).abs().mean().item()
 
     # Per-control behaviour, in the same physical units as the commands. "At

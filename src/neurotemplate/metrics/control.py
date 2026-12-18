@@ -198,6 +198,7 @@ def comfort_metrics(
     for i, name in enumerate(channel_names):
         lo, hi = below[:, :, i], above[:, :, i]
         excursion = lo + hi           # only one side can be non-zero at a time
+        valid = bool(torch.isfinite(excursion).all())
         violating = excursion > 0
 
         n_violating = int(violating.sum())
@@ -207,10 +208,10 @@ def comfort_metrics(
 
         results.append(ComfortMetrics(
             name=name,
-            violation_rate=float(violating.float().mean()),
-            frac_below=float((lo > 0).float().mean()),
-            frac_above=float((hi > 0).float().mean()),
-            mean_violation=mean_violation,
+            violation_rate=float(violating.float().mean()) if valid else math.nan,
+            frac_below=float((lo > 0).float().mean()) if valid else math.nan,
+            frac_above=float((hi > 0).float().mean()) if valid else math.nan,
+            mean_violation=mean_violation if valid else math.nan,
             mean_exceedance=float(excursion.mean()),
             rms_exceedance=float(excursion.pow(2).mean().sqrt()),
             max_violation=float(excursion.max()),
@@ -308,20 +309,15 @@ def actuation_metrics(
         x.detach().cpu() for x in (u_min, u_max, data_min, data_max))
     du = (u[:, 1:, :] - u[:, :-1, :]).abs()
 
-    def roundoff(x):
-        """float32 roundoff at a value's magnitude: equality, not closeness."""
-        return 1e-5 * (1 + x.abs())
-
     results = []
     for j, name in enumerate(u_names):
         uj, lo, hi = u[:, :, j], low[:, :, j], high[:, :, j]
         # Limits that meet leave one command: forced, not a choice to sit at a bound.
-        forced = hi - lo <= roundoff(hi)
+        forced = hi == lo
         hit = SATURATION_TOL * (hi - lo)      # 1% of the range in force at that step
         at_min = ~forced & (uj <= lo + hit)
         at_max = ~forced & (uj >= hi - hit)
-        beyond = ((uj < data_min[j] - roundoff(data_min[j]))
-                  | (uj > data_max[j] + roundoff(data_max[j])))
+        beyond = (uj < data_min[j]) | (uj > data_max[j])
         results.append(ActuationMetrics(
             name=name,
             mean_value=float(uj.mean()),

@@ -13,8 +13,8 @@ The objective is not convex, so the plan is solved from several starts: the
 controller's own commands, which keep the plan no worse than
 the controller, and random ones. Each window keeps its best start. How far
 the starts land apart says how much one start would have understated the
-bar. A start that never scores finitely cannot win; a window none of whose
-starts does is left out of both scores, and `failed` counts it.
+bar. Both scores cover only windows where the controller issued finite
+commands and both the controller and at least one start scored finitely.
 
 Read the policy against it:
 
@@ -59,6 +59,7 @@ class PlanResult:
     steps: int                     # Adam steps the solve took
     max_iters: int                 # the solver's cap
     windows: int                   # evaluation windows, retained or not
+    controller_failed: int         # nonfinite commands or controller objective
     failed: int                    # windows no start scored finitely, left out of every row
     failed_starts: int             # starts, over all windows, that never scored finitely
     capped: int                    # retained windows whose winning start hit max_iters
@@ -134,10 +135,17 @@ def plan_on_surrogate(cfg, sysid_cfg, cl_system, policy_node: Node, test_dfs: li
 
     by_start = result.best.reshape(starts, windows)       # inf where a start failed
     best, winner = by_start.min(dim=0)
-    keep = torch.isfinite(best)
+    # A random start can succeed even when the controller issued no command.
+    with torch.no_grad():
+        controller_ok = torch.isfinite(window_objective(policy_out))
+    controller_ok &= torch.isfinite(policy_out["U"][:, -steps:]).all(dim=(1, 2))
+    plan_ok = torch.isfinite(best)
+    keep = controller_ok & plan_ok
+    controller_failed = int((~controller_ok).sum())
+    failed = int((~plan_ok).sum())
     if not keep.any():
-        raise RuntimeError("no start of any window scored a finite objective on the "
-                           "surrogate: there is no plan to compare the controller with.")
+        raise RuntimeError(f"Controller gap unavailable. No valid pairs in {windows} windows "
+                           f"({controller_failed} controller failures, {failed} plan failures).")
     best_share = plan.share.detach().reshape(starts, windows, steps, nu)[
         winner, torch.arange(windows, device=device)]
     worst = torch.where(torch.isfinite(by_start), by_start, best).max(dim=0).values
@@ -158,12 +166,14 @@ def plan_on_surrogate(cfg, sysid_cfg, cl_system, policy_node: Node, test_dfs: li
                    if torch.is_tensor(x)}
     with torch.no_grad():
         policy_balance = objective_balance(loss, loss(policy_kept))
-    score = lambda o: score_rollout(cfg, sysid_cfg, o, nm_mapping, norm_stats,  # noqa: E731
-                                    eval_time_s=0.0)
+
+    def score(rollout):
+        return score_rollout(cfg, sysid_cfg, rollout, nm_mapping, norm_stats, eval_time_s=0.0)
+
     return PlanResult(results=score(out), out=out, policy_results=score(policy_kept),
                       policy=policy_balance, plan=objective_balance(loss, loss(out)),
                       steps=result.steps, max_iters=cfg.solver["max_iters"],
-                      windows=windows, failed=int((~keep).sum()),
+                      windows=windows, controller_failed=controller_failed, failed=failed,
                       failed_starts=result.status.count(FAILED),
                       capped=sum(s == MAX_ITERS and k for s, k in zip(status, retained)),
                       diverged=int(diverged[keep].sum()), starts=starts,

@@ -31,6 +31,7 @@ best open-loop plan.
 from __future__ import annotations
 
 from datetime import datetime
+from math import isfinite
 from typing import Optional
 
 from neurotemplate.metrics.card import RESULTS_DIR, _names, _section
@@ -72,11 +73,14 @@ def _verdict_section(results, balance: Optional[ObjectiveBalance],
                      trained: Optional[ObjectiveBalance],
                      power: Optional[PowerDiagnostics],
                      sensitivity: Optional[list[CommandSensitivity]], arch: dict) -> str:
-    worst = max(results.comfort, key=lambda m: m.mean_exceedance)
-    lines = [f"- **Comfort:** {results.comfort_violation_rate * 100:.1f}% of steps outside "
-             f"the band, mean exceedance {results.comfort_mean_exceedance:.4g} over "
-             f"{len(results.comfort)} regulated channel(s); worst `{worst.name}` "
-             f"{worst.mean_exceedance:.4g}."]
+    if isfinite(results.comfort_violation_rate):
+        worst = max(results.comfort, key=lambda m: m.mean_exceedance)
+        lines = [f"- **Comfort:** {results.comfort_violation_rate * 100:.1f}% of steps outside "
+                 f"the band, mean exceedance {results.comfort_mean_exceedance:.4g} over "
+                 f"{len(results.comfort)} regulated channel(s); worst `{worst.name}` "
+                 f"{worst.mean_exceedance:.4g}."]
+    else:
+        lines = ["- **Comfort unavailable** because a command or comfort outcome was nonfinite."]
     if results.response:
         jumps = sum(r.n_jumps for r in results.response)
 
@@ -227,6 +231,9 @@ def _comfort_section(results) -> str:
     body += ["| Channel | Mean exceedance | Violation | Below | Above | Max excursion | "
              "Degree-hours |", "|---|---:|---:|---:|---:|---:|---:|"]
     for m in shown:
+        if not isfinite(m.violation_rate):
+            body.append(f"| `{m.name}` | unavailable | — | — | — | — | — |")
+            continue
         body.append(f"| `{m.name}` | {m.mean_exceedance:.4g} | {m.violation_rate * 100:.1f}% | "
                     f"{m.frac_below * 100:.1f}% | {m.frac_above * 100:.1f}% | "
                     f"{m.max_violation:.4g} | {m.degree_hours:.4g} |")
@@ -263,8 +270,11 @@ def render_gap_report(plan, run_id: str) -> str:
                     + [f"{scored.comfort_violation_rate * 100:.1f}%",
                        f"{scored.comfort_mean_exceedance:.4g}"]
                     + [f"{weighted[w]:.4g}" for w in cost])
-    kept = plan.windows - plan.failed
+    kept = len(plan.out["source_idx"])
     notes = [f"Both rows score the same {kept} of {plan.windows} windows."]
+    if plan.controller_failed:
+        notes.append(f"The controller issued nonfinite commands or scored a nonfinite "
+                     f"objective in {plan.controller_failed} window(s), excluded from both rows.")
     if plan.failed:
         notes.append(f"**{plan.failed} window(s) scored no finite objective from any start** "
                      "and are left out of both rows.")
@@ -286,8 +296,9 @@ def render_gap_report(plan, run_id: str) -> str:
         "| " + " | ".join(head) + " |",
         "|" + "|".join(["---"] + ["---:"] * (len(head) - 1)) + "|",
     ] + ["| " + " | ".join(row) + " |" for row in rows]
-    return (f"# Controller gap: {run_id}\n\nThe best plan on the surrogate scores "
-            f"{plan.gap * 100:.0f}% below the controller.\n\n" + "\n".join(body) + "\n")
+    summary = (f"The best plan on the surrogate scores {plan.gap * 100:.0f}% below the controller."
+               if plan.policy.total else "Percentage gap unavailable because the controller objective is zero.")
+    return f"# Controller gap: {run_id}\n\n{summary}\n\n" + "\n".join(body) + "\n"
 
 
 # ── Actuation ─────────────────────────────────────────────────────

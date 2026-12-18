@@ -229,6 +229,14 @@ def test_saturation_counts_the_limits_in_force_not_the_training_range():
     assert tiny.frac_beyond_data == pytest.approx(1 / 3)
 
 
+def test_distinct_float32_limits_still_allow_a_choice():
+    u = torch.linspace(21.0, 21.0001, 3).reshape(1, 3, 1)
+    box = torch.tensor([15.0]), torch.tensor([30.0])
+    [a] = actuation_metrics(u, [SETPT], torch.full_like(u, 21.0),
+                            torch.full_like(u, 21.0001), *box, *box)
+    assert (a.frac_at_min, a.frac_at_max, a.frac_forced) == pytest.approx((1 / 3, 1 / 3, 0))
+
+
 def test_a_traced_graph_returns_nan_for_a_crossed_command(monkeypatch):
     """A trace cannot raise, so an exported graph run without runtime.py issues NaN, not
     a command on either side."""
