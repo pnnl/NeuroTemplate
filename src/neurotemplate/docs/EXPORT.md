@@ -123,6 +123,11 @@ which carried the exporting machine's file paths.
   can send a window's Adam steps down another branch: the export requires
   95% of windows to plan the trained command, and `validate` the same of
   the fixture. An export that is wrong disagrees on most of them.
+- **A policy with a bound read per step** (`control_bounds`) exports with
+  `--format onnx` or `torch`: `runtime.py` raises `InfeasibleCommand` at a
+  step whose limits cross, before returning anything, and the graph alone
+  returns NaN there. C has no way to refuse, so such a policy does not
+  export to C.
 
 The shipped `reference/` fixtures come from the trained torch model, not
 from the exported graphs. So `validate`, on the recipient's machine, checks

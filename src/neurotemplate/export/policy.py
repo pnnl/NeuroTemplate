@@ -244,6 +244,11 @@ def export_policy(*, policy_node, cl_system, cfg, sysid_cfg,
     `test_dfs` are the control run's test frames. The shipped
     fixture is `fixture_windows` of the verified windows, evenly spaced.
     """
+    if graph_format == "c" and _moving_bounds(cfg):
+        raise ValueError(
+            "control_bounds with a side read per step cannot export to C: the C entry point "
+            "issues the graph's output as it is, and nothing there refuses a step whose "
+            "limits cross. Export with --format onnx or torch, whose runtime.py checks them.")
     check_graph_format(graph_format, exporter, onnx2c)
     mpc = policy_node.callable if isinstance(policy_node.callable, MPC) else None
     if mpc is not None:

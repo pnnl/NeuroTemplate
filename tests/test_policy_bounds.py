@@ -218,6 +218,37 @@ def test_saturation_counts_the_limits_in_force_not_the_training_range():
     [beyond] = actuation_metrics(u, [SETPT], low, high, *box,
                                  torch.tensor([15.0]), torch.tensor([22.0]))
     assert beyond.frac_beyond_data == pytest.approx(1 / 3)
+    # A narrow band is not forced, and a hit is 1% of the width in force.
+    narrow = torch.tensor([21.0, 21.1, 21.2]).reshape(1, 3, 1)
+    [a] = actuation_metrics(narrow, [SETPT], torch.full_like(narrow, 21.0),
+                            torch.full_like(narrow, 21.2), *box, *box)
+    assert (a.frac_at_min, a.frac_at_max, a.frac_forced) == pytest.approx((1 / 3, 1 / 3, 0.0))
+    # An excursion past the record is counted however small.
+    [tiny] = actuation_metrics(u, [SETPT], low, high, *box,
+                               torch.tensor([15.0]), torch.tensor([22.99]))
+    assert tiny.frac_beyond_data == pytest.approx(1 / 3)
+
+
+def test_a_traced_graph_returns_nan_for_a_crossed_command(monkeypatch):
+    """A trace cannot raise, so an exported graph run without runtime.py issues NaN, not
+    a command on either side."""
+    import neurotemplate.control.policy as policy_module
+    monkeypatch.setattr(policy_module, "_tracing", lambda: True)
+    net, r = _referenced({SETPT: [LOW, 25.0]}, 26.0, 25.0, torch.full((2, 1), 0.3))
+    r[1, 0] = 24.0
+    out = net(r)
+    assert torch.isnan(out[0]).all() and out[1].item() == pytest.approx(24.3)
+
+
+def test_two_equal_numbers_fix_the_command():
+    s, out = _rollout(control_bounds={SETPT: [24.0, 24.0]})
+    _, _, hmax = horizons(s["cfg"], s["sysid_cfg"])
+    assert torch.allclose(out["U"][:, hmax - 1:, 0], torch.tensor(24.0))
+    umin, umax = control_box(s["cfg"], s["nm"], s["norm_stats"], "cpu")
+    assert (umin.item(), umax.item()) == (24.0, 24.0)
+    with pytest.raises(ValueError, match="leaves no range"):
+        s = full_setup(control_bounds={SETPT: [25.0, 24.0]})
+        control_box(s["cfg"], s["nm"], s["norm_stats"], "cpu")
 
 
 def test_the_reportcard_counts_saturation_against_the_band_read_per_step():

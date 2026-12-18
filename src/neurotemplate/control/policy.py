@@ -173,6 +173,7 @@ class _PerStepBounds(nn.Module):
     or another command (U) as this step emits it. A linear map rather than a
     clamp, so the whole range keeps a gradient. `low == high` forces the command;
     `low > high` raises `InfeasibleBounds` naming the step, windows, sources and limits.
+    A traced graph cannot raise, so there a crossed command is NaN, never a value.
 
     Columns are mapped in `order`, each after any bounded command it reads, so
     a side naming a bounded command reads that command's final value.
@@ -232,7 +233,7 @@ class _PerStepBounds(nn.Module):
         for n, j in enumerate(self.columns):
             low, high = self._limits(n, args, columns, step)
             share = (u[:, j] - self.umin[j]) / (self.umax[j] - self.umin[j])
-            columns[j] = low + share * (high - low)
+            columns[j] = torch.where(low > high, torch.nan, low + share * (high - low))
         return torch.stack(columns, dim=-1)
 
     def base_of(self, u: torch.Tensor, *args: torch.Tensor) -> torch.Tensor:
@@ -503,7 +504,10 @@ def control_box(cfg, nm_mapping: dict[str, list[str]], norm_stats: NormStats,
         pair = cfg.control_bounds.get(column, [None, None])
         low.append(float(pair[0]) if _is_number(pair[0]) else norm_stats[column]["min"])
         high.append(float(pair[1]) if _is_number(pair[1]) else norm_stats[column]["max"])
-        if high[-1] <= low[-1] and column in cfg.control_bounds:
+        # Two equal numbers fix the command; a range a moving side maps onto must be open.
+        fixed = all(map(_is_number, pair))
+        if column in cfg.control_bounds and (high[-1] < low[-1]
+                                             or (high[-1] == low[-1] and not fixed)):
             raise ValueError(f"control_bounds[{column!r}] leaves no range: [{low[-1]}, "
                              f"{high[-1]}]. A numeric side beside a column side bounds the "
                              "column's recorded range on the other.")

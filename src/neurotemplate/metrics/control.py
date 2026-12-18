@@ -281,7 +281,7 @@ def actuation_metrics(
         u_names: names for the nu axis.
         low/high: the limits in force at each step, shaped like `u`
             (`policy.command_limits`).
-        u_min/u_max: the fixed range, one per control; its width sets the tolerance.
+        u_min/u_max: the fixed range, one per control, for context.
         data_min/data_max: each control's range in the training record.
 
     Returns:
@@ -306,17 +306,22 @@ def actuation_metrics(
     u, low, high = (x.detach().cpu() for x in (u, low, high))
     u_min, u_max, data_min, data_max = (
         x.detach().cpu() for x in (u_min, u_max, data_min, data_max))
-    tol = SATURATION_TOL * (u_max - u_min)
     du = (u[:, 1:, :] - u[:, :-1, :]).abs()
+
+    def roundoff(x):
+        """float32 roundoff at a value's magnitude: equality, not closeness."""
+        return 1e-5 * (1 + x.abs())
 
     results = []
     for j, name in enumerate(u_names):
-        uj = u[:, :, j]
+        uj, lo, hi = u[:, :, j], low[:, :, j], high[:, :, j]
         # Limits that meet leave one command: forced, not a choice to sit at a bound.
-        forced = high[:, :, j] - low[:, :, j] <= tol[j]
-        at_min = ~forced & (uj <= low[:, :, j] + tol[j])
-        at_max = ~forced & (uj >= high[:, :, j] - tol[j])
-        beyond = (uj < data_min[j] - tol[j]) | (uj > data_max[j] + tol[j])
+        forced = hi - lo <= roundoff(hi)
+        hit = SATURATION_TOL * (hi - lo)      # 1% of the range in force at that step
+        at_min = ~forced & (uj <= lo + hit)
+        at_max = ~forced & (uj >= hi - hit)
+        beyond = ((uj < data_min[j] - roundoff(data_min[j]))
+                  | (uj > data_max[j] + roundoff(data_max[j])))
         results.append(ActuationMetrics(
             name=name,
             mean_value=float(uj.mean()),

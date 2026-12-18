@@ -276,7 +276,9 @@ def _priced(d_future: int, **overrides):
     # tariff it previews.
     (_priced(1, control_bounds={"Zone Cooling Setpoint [°C]": ["Comfort Low [°C]",
                                                                "Comfort High [°C]"]}), "onnx"),
-], ids=["plain, torch", "per-step bounds, priced, onnx"])
+    # Two equal numbers: a zero-width box, the command fixed.
+    ({"control_bounds": {"Zone Cooling Setpoint [°C]": [24.0, 24.0]}}, "torch"),
+], ids=["plain, torch", "per-step bounds, priced, onnx", "fixed equal bounds, torch"])
 def test_trained_policy_exports_as_the_trained_policy(tmp_path, overrides, graph_format):
     from control_fixtures import full_setup
     from neurotemplate.control.closed_loop import build_closed_loop
@@ -316,8 +318,23 @@ def test_trained_policy_exports_as_the_trained_policy(tmp_path, overrides, graph
         wrapped = policy_graph(policy.callable, inputs)(*physical)
         direct = policy.callable(*flat.values())
     assert torch.allclose(wrapped, direct, atol=1e-4)
-    if "control_bounds" in overrides:
+    if spec.get("control_bounds"):          # a bound read per step
         _assert_a_crossed_band_is_refused(result.out_dir / "policy")
+
+
+def test_a_bound_read_per_step_does_not_export_to_c(tmp_path):
+    """C issues the graph's output as it is and cannot refuse a crossed step."""
+    from control_fixtures import HIGH, LOW, SETPT, full_setup
+    from neurotemplate.control.policy import build_policy
+    from neurotemplate.export.policy import export_policy
+
+    s = full_setup(control_bounds={SETPT: [LOW, HIGH]})
+    cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
+    with pytest.raises(ValueError, match="cannot export to C"):
+        export_policy(policy_node=build_policy(cfg, sysid_cfg, nm, ns), cl_system=None,
+                      cfg=cfg, sysid_cfg=sysid_cfg, nm_mapping=nm, norm_stats=ns,
+                      test_dfs=[s["frame"]], run_id="0" * 32, out_dir=tmp_path / "pkg",
+                      graph_format="c")
 
 
 def _assert_a_crossed_band_is_refused(policy_dir):
