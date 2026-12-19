@@ -30,6 +30,7 @@ import torch
 import torch.nn as nn
 
 from neurotemplate.modeling.blocks import Block, declaration
+from neurotemplate.modeling.network import supports_float64
 from neurotemplate.modeling.thermal import RCZone, thermostat
 
 
@@ -87,6 +88,10 @@ class ZoneBlock(_Physical):
         if len(block.y_names) != 1:
             problems.append(f"Y must be the zone temperature alone; got {list(block.y_names)}. "
                             "A heat behind a thermostat is its own `thermostat` block")
+        device = torch.get_default_device()
+        if not supports_float64(device):
+            problems.append(f"device {device.type!r} has no float64, which its Kalman filter "
+                            "needs; set `device: cpu`")
         if block.ambient is None:
             problems.append("declare `ambient`, the outdoor temperature it conducts to")
         stray_reads = [c for c in block.read_names if c not in block.driven_by]

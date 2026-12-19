@@ -1,6 +1,8 @@
 """RC networks fitted by Kalman maximum likelihood, and the ladder over them."""
 
+import json
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -409,7 +411,6 @@ def test_a_family_finds_only_its_own_params():
 
 def test_params_can_name_the_file_a_fit_writes(tmp_path, monkeypatch):
     """A path is read when the model is built, so the fit can run first."""
-    import json
     decl = {"nodes": {"Ti": 1.0}, "edges": {"Ti-ambient": 2.0}, "inputs": {HEAT: {"Ti": 1.0}},
             "noise": {"Ti": 0.1, "sensor": 0.1}}
     from neurotemplate.modeling.dynamics import get_dynamics
@@ -435,7 +436,8 @@ def test_a_mode_faster_than_a_step_is_not_placed():
     from neurotemplate.modeling.network import Fit
     fit = SimpleNamespace(taus_h=[1e-6, 0.4, 40.0, 900.0], taus_se_h=[1e-4, 0.1, 5.0, 50.0],
                           record_h=500.0, step_h=0.5)
-    assert Fit.unplaced_modes.fget(fit) == [1e-6, 900.0]
+    assert Fit.mode_violations(fit) == [(1e-6, 1e-4, ["faster than a tenth of a step"]),
+                                        (900.0, 50.0, ["slower than the record"])]
 
 
 def test_a_zone_without_scale_takes_its_one_heat_in_kw():
@@ -457,3 +459,225 @@ def test_a_zone_without_scale_takes_its_one_heat_in_kw():
     assert zone_scale(room) == (None, ["sp", "blind"])
     spec["room"]["scale"] = {"blind": 2.0}
     assert zone_scale(build_blocks(mapping, spec)[0]) == ({"blind": 2.0}, [])
+
+
+# ── Declarations checked at setup (ticket 10) ───────────────────
+
+def _decl(nodes, edges, noise=None, inputs=None):
+    return {"nodes": nodes, "edges": edges, "inputs": inputs or {HEAT: {"Ti": 1.0}},
+            "noise": noise or {**{n: 0.1 for n in nodes}, "sensor": 0.05}}
+
+
+@pytest.mark.parametrize("decl, message", [
+    (_decl({"Ti": 1.0, "Tm": 10.0}, {"Ti-ambient": 2.0}),
+     r"node\(s\) \['Tm'\] have no path to ambient"),
+    (_decl({"Ti": 1.0, "Tm": 10.0}, {"Ti-Tm": 1.0, "Tm-Ti": 1.0, "Ti-ambient": 2.0}),
+     r"edge 'Ti-Tm' is listed twice"),
+    (_decl({"Ti": 1.0}, {"Ti-ambient": 2.0, "ambient-Ti": 2.0}),
+     r"edge 'Ti-ambient' is listed twice"),
+    (_decl({"Ti": 1.0, "y": 10.0}, {"Ti-y": 1.0, "Ti-ambient": 2.0}),
+     r"parameter 'sigma_y' is named twice"),
+    (_decl({"Ti": 1.0, "sensor": 10.0}, {"Ti-sensor": 1.0, "Ti-ambient": 2.0}),
+     r"node 'sensor' is reserved"),
+    (_decl({"Ti": [1.0, math.inf]}, {"Ti-ambient": 2.0}),
+     r"node 'Ti' must be a finite positive number"),
+    (_decl({"Ti": 1.0}, {"Ti-ambient": math.inf}),
+     r"edge 'Ti-ambient' must be a finite positive number"),
+    (_decl({"Ti": 1.0}, {"Ti-ambient": 2.0}, noise={"Ti": math.nan, "sensor": 0.05}),
+     r"noise 'Ti' must be a finite positive number"),
+    (_decl({"Ti": 1.0}, {"Ti-ambient": 2.0}, noise={"Ti": 0.1, "sensor": math.inf}),
+     r"noise 'sensor' must be a finite positive number"),
+])
+def test_a_broken_declaration_is_refused_naming_the_block_and_field(decl, message):
+    with pytest.raises(ValueError, match=r"network 'room'(.|\n)*" + message):
+        nw.parse_declaration(decl, "room")
+
+
+def test_a_repeated_key_in_a_declaration_file_is_refused(tmp_path):
+    from types import SimpleNamespace
+    from neurotemplate.modeling.blocks import declaration
+    path = tmp_path / "room.json"
+    path.write_text('{"nodes": {"Ti": 1.0}, "edges": {"Ti-ambient": 2.0, "Ti-ambient": 3.0},'
+                    f' "inputs": {{"{HEAT}": {{"Ti": 1.0}}}}, "noise": {{"Ti": 0.1, "sensor": 0.1}}}}')
+    block = SimpleNamespace(name="room", params={"rc_network": str(path)})
+    with pytest.raises(ValueError, match=r"block 'room'.*\['Ti-ambient'\] twice"):
+        declaration(block, "rc_network", "nt data ladder")
+
+
+def test_a_node_the_zone_reaches_only_through_ambient_is_flagged():
+    with pytest.warns(UserWarning, match=r"\['Te'\] reach the zone 'Ti' only through ambient"):
+        nw.parse_declaration(_decl({"Ti": 1.0, "Te": 5.0},
+                                   {"Ti-ambient": 2.0, "Te-ambient": 3.0}), "room")
+
+
+def test_a_branched_network_with_several_drives_round_trips_stable_and_psd():
+    """Ti with mass Tm, envelope Te and a second mass Tf off the envelope;
+    heat into Ti, sun into Ti and Te."""
+    decl = _decl({"Ti": 1.5, "Tm": [10.0, 30.0], "Te": [3.0, 9.0], "Tf": [2.0, 8.0]},
+                 {"Ti-Tm": [0.2, 0.8], "Ti-Te": [0.4, 1.6], "Te-ambient": [2.0, 8.0],
+                  "Ti-ambient": [1.5, 6.0], "Te-Tf": [0.5, 2.0]},
+                 inputs={HEAT: {"Ti": 1.0}, "sun": {"Ti": [0.001, 0.01], "Te": [0.001, 0.01]}})
+    net, boxes, noise = nw.parse_declaration(decl, "room")
+    values = {**nw.box_centres(boxes), **noise}
+    a = torch.zeros(len(net.free_names()), len(net.free_names()), dtype=nw.DTYPE)
+    fit = nw.Fit(net, values, 0.0, 1, 0, {k: 0.1 for k in net.free_names()}, a,
+                 [1.0] * 4, [0.1] * 4, [], True, 100.0, DT_H)
+    again, boxes_again, noise_again = nw.parse_declaration(nw.declaration(fit), "room")
+    assert again == net and noise_again == pytest.approx(noise)
+    assert all(lo <= values[k] <= hi for k, (lo, hi) in boxes_again.items())
+    a, b, q, r = nw.discrete_model(net, nw.as_tensors(values), DT_H)
+    poles = torch.linalg.eigvals(a)
+    assert torch.isfinite(poles).all() and poles.abs().max() < 1
+    assert torch.linalg.eigvalsh(q).min() > -1e-12 * q.abs().max()
+
+
+def test_an_rc_network_on_a_device_without_float64_is_refused_but_an_mlp_is_not(monkeypatch):
+    from neurotemplate.modeling import rc_network
+    from neurotemplate.modeling.dynamics import get_dynamics
+    from model_fixtures import model_cfg, unit_stats
+    monkeypatch.setattr(rc_network, "supports_float64", lambda device: False)
+    mapping = {"Y": ["zone"], "U": [HEAT], "D": ["out"], "t": ["sec_elapsed"]}
+    spec = {"room": {"Y": ["zone"], "U": [HEAT], "D": ["out"], "ambient": "out",
+                     "scale": {HEAT: 1.0},
+                     "params": {"rc_network": _decl({"Ti": 1.0}, {"Ti-ambient": 2.0})}}}
+
+    def build(model):
+        cfg = model_cfg(model=model, past={c: 0 for c in ("zone", HEAT, "out")},
+                        steps_per_hour=1 / DT_H)
+        return get_dynamics(cfg, mapping, unit_stats(mapping), block_spec=spec)
+
+    with pytest.raises(ValueError, match=r"block 'room'.*no float64.*device: cpu"):
+        build("rc_network")
+    build("mlp")
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="no Apple GPU")
+def test_apples_gpu_is_known_to_lack_float64():
+    assert not nw.supports_float64(torch.device("mps"))
+    assert nw.supports_float64(torch.device("cpu"))
+
+
+# ── The ladder's decision record (ticket 18) ─────────────────────
+
+def _fit_stub(ll, n_params, modes):
+    """A fit on 100 h of 30 min steps; `modes` is [(tau_h, se_h)]."""
+    net = Rung().network((HEAT,), None, (), {HEAT: 1.0})
+    return nw.Fit(net, {}, ll, 200, n_params, {}, torch.zeros(0, 0), [t for t, _ in modes],
+                  [se for _, se in modes], [], True, 100.0, DT_H)
+
+
+RESOLVED = (2.0, 0.1)
+
+
+def _record(fits):
+    """Select over `fits` (a missing rung fails), and the record both ways."""
+    from neurotemplate.modeling.cli.data import decision_lines
+
+    def fit_rung(rung, parents):
+        if rung.name not in fits:
+            raise nw.FitFailed(rung.name)
+        return [fits[rung.name]]
+
+    selection = ladder.forward_select(fit_rung, solar=False)
+    record = ladder.decision_record(selection)
+    lines = decision_lines(record)
+    assert decision_lines(json.loads(json.dumps(record))) == lines   # CLI and JSON agree
+    return selection, record, "\n".join(lines)
+
+
+def test_a_genuine_likelihood_stop_names_the_test_applied():
+    selection, record, text = _record({
+        "Ti": _fit_stub(0.0, 4, [RESOLVED]),
+        "TiTm": _fit_stub(1.0, 8, [RESOLVED, (20.0, 2.0)]),
+        "TiTe": _fit_stub(0.5, 8, [RESOLVED, (10.0, 1.0)])})
+    assert selection.chosen == "Ti"
+    assert record[0]["test"]["child"] == "TiTm" and not record[0]["test"]["promoted"]
+    assert "From Ti: stopped; the best eligible child, TiTm, has p ≈ 0.736" in text
+
+
+def test_no_eligible_child_is_said_and_each_broken_rule_is_named():
+    """As in the May record: one new mode far under a tenth of a step, one
+    with an infinite error bar and slower than the record."""
+    selection, record, text = _record({
+        "Ti": _fit_stub(0.0, 4, [RESOLVED]),
+        "TiTm": _fit_stub(80.0, 8, [(0.0002, 0.0001), RESOLVED]),
+        "TiTe": _fit_stub(60.0, 8, [RESOLVED, (1e8, math.inf)])})
+    assert selection.chosen == "Ti" and record[0]["test"] is None
+    assert "no child is eligible, so no likelihood-ratio test was applied" in text
+    assert "TiTm: log L 80.0, 8 params, p ≈ <0.001 vs Ti; not eligible" in text
+    assert "0.0002 h ± 0.0001: faster than a tenth of a step" in text
+    assert "1e+08 h ± inf: infinite standard error, slower than the record" in text
+    assert "unresolved modes 1 (parent 0)" in text
+
+
+def test_a_failed_fit_is_recorded_and_the_ladder_goes_on():
+    selection, record, text = _record({
+        "Ti": _fit_stub(0.0, 4, [RESOLVED]),
+        "TiTe": _fit_stub(50.0, 8, [RESOLVED, (10.0, 1.0)])})
+    assert selection.chosen == "TiTe" and record[0]["test"]["promoted"]
+    assert {"child": "TiTm", "fit": "failed", "eligible": False} in record[0]["children"]
+    assert "TiTm: fit failed (non-finite likelihood, gradient or curvature); not eligible." in text
+    assert record[1]["parent"] == "TiTe" and record[1]["test"] is None
+
+
+def test_a_mode_the_parent_already_left_unresolved_does_not_bar_a_child():
+    slow = (500.0, 50.0)
+    selection, record, text = _record({
+        "Ti": _fit_stub(0.0, 4, [slow]),
+        "TiTm": _fit_stub(10.0, 8, [RESOLVED, slow]),
+        "TiTe": _fit_stub(30.0, 8, [slow, (1e8, math.inf)])})
+    assert selection.chosen == "TiTm"
+    eligible = {c["child"]: c["eligible"] for c in record[0]["children"]}
+    assert eligible == {"TiTm": True, "TiTe": False}
+    assert "unresolved modes 1 (parent 1)" in text and "unresolved modes 2 (parent 1)" in text
+
+
+def _ti_series(steps=300):
+    net = Rung().network((HEAT,), None, (), {HEAT: 1.0})
+    return net, _simulate(net, _truth(net), steps=steps, seed=3)
+
+
+def test_a_capped_run_reports_the_cap_not_convergence():
+    net, series = _ti_series()
+    fit = nw.fit(net, [series], max_iter=5)
+    assert (fit.termination, fit.n_iter, fit.converged) == ("iteration cap", 5, False)
+    assert math.isfinite(fit.grad_norm) and fit.grad_norm > nw.TOLERANCE_GRAD
+    # Line searches spend evaluations: the evaluation cap can come first.
+    assert nw.fit(net, [series], max_iter=2).termination == "evaluation cap"
+
+
+@pytest.mark.parametrize("observation, sensor_only", [(math.nan, False), (math.nan, True), (1e200, True)])
+def test_fit_rejects_nonfinite_objectives(observation, sensor_only):
+    net, series = _ti_series()
+    # A 1x1 Hessian need not raise on NaN, so the fit must check its endpoint.
+    if sensor_only:
+        net = replace(net, pinned={k: v for k, v in _truth(net).items() if k != "sigma_y"})
+    series.y[50] = observation
+    with pytest.raises(nw.FitFailed):
+        nw.fit(net, [series])
+
+
+def test_fit_rejects_a_nonfinite_initial_parameter():
+    net, series = _ti_series()
+    with pytest.raises(nw.FitFailed):
+        nw.fit(net, [series], {"sigma_y": math.nan})
+
+
+def test_a_network_without_nodes_is_refused():
+    with pytest.raises(ValueError, match="network 'room': it has no nodes"):
+        nw.parse_declaration(_decl({}, {}, noise={"sensor": 0.1}, inputs={}), "room")
+
+
+def test_the_record_holds_the_threshold_the_selection_used():
+    fits = {"Ti": _fit_stub(0.0, 4, [RESOLVED]),
+            "TiTm": _fit_stub(1.0, 8, [RESOLVED, (20.0, 2.0)]),
+            "TiTe": _fit_stub(0.5, 8, [RESOLVED, (10.0, 1.0)])}
+
+    def fit_rung(rung, parents):
+        if rung.name not in fits:
+            raise nw.FitFailed(rung.name)
+        return [fits[rung.name]]
+
+    selection = ladder.forward_select(fit_rung, solar=False, p_stop=0.9)
+    test = ladder.decision_record(selection)[0]["test"]
+    assert selection.chosen == "TiTm" and test["threshold"] == 0.9 and test["promoted"]

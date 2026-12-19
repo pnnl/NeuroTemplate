@@ -34,7 +34,11 @@ Start from the zone you declared in `2-rc-network.md`.
    - `RMSE 1 h / 24 h`: how far off it forecasts, an hour and a day ahead,
      on dev, which it wasn't fitted to.
 
-   The line starting with `→` names the network it chose. Below it, notes
+   The line starting with `→` names the network it chose. Below it, each
+   step's decision: which larger networks were eligible, the rule that
+   barred the rest (a time constant with an infinite error bar, slower than
+   the record, or faster than a tenth of a step) and the one test applied.
+   The same record is saved in `ladder/decisions/<block>.json`. Then notes
    on anything the data couldn't pin down.
 
 3. **Hold it against yours.** Save the network you wrote as JSON, from
