@@ -15,9 +15,21 @@ state.outputs;                         /* [NT_MODEL_NY], one timestep later */
 
 #include "nt_policy.h"
 
-nt_policy_act(y, u_history, d, r, u);  /* windows in, u [NT_POLICY_NU] out; each input only if
-                                          NT_POLICY_HAS_U_HISTORY, _D or _R says the policy reads it */
+/* Omit u_history, d or r when the corresponding NT_POLICY_HAS_* flag is 0. */
+int status = nt_policy_act(y, u_history, d, r, u);
+if (status != 0) {
+    /* NT_POLICY_U_COLUMNS[status - 1] identifies the first invalid command. */
+    return status;
+}
+/* Only now use u[0] through u[NT_POLICY_NU - 1]. */
 ```
+
+Scheduled bounds read the current row of `r` on every call. When limits
+cross or any command is nonfinite, the call leaves the whole output array
+untouched. Do not send its previous contents to the actuators. Rebuild
+callers using the new header and check the return value on every step.
+Keep IEEE floating-point checks enabled. Compiler options such as
+`-ffast-math` can remove the nonfinite checks.
 
 To build them into your own program, compile the runner and the generated
 graphs with `-I.` and link `-lm`; the Makefile has the line.

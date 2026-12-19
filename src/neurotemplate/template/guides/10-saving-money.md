@@ -8,7 +8,8 @@ predicts power and passes its physics checks (`9-physics-checks.md`).
 You need, beside your first controller's columns:
 
 - a power meter, in kW, as a Y of the model,
-- a price column in the data, in no role, like the band.
+- a price column in every split. Add it to `columns.R` in `data.yaml`
+  alongside the band, e.g. `R: [Band Low, Band High, Price]`.
 
 The practice record has both: `Zone 1 Power` and `Price`.
 
@@ -35,7 +36,9 @@ The practice record has both: `Zone 1 Power` and `Price`.
        }
    ```
 
-   Add `Zone 1 Power` to `Y` in `data.yaml`, and retrain. Behind a
+   Add `Zone 1 Power` to `Y` in `data.yaml`, and retrain. Put the new
+   run's id in `sysid_run_id` in `control_configs/custom.yaml`: the model
+   from `7-first-controller.md` has no meter to price. Behind a
    thermostat, the meter takes `"driven_by": [HEAT]` instead: the heat the
    thermostat block predicts.
 

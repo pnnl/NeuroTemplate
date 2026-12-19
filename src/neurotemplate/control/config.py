@@ -8,6 +8,7 @@ from typing import Optional
 from neurotemplate.common.config import (
     DEFAULT_HORIZON_STEPS,
     DEFAULT_PAST_STEPS,
+    DEFAULT_TIMESTEP_TOLERANCE_SECONDS,
     PROGRESS_LEVELS,
     Time,
     TimedWindows,
@@ -33,7 +34,7 @@ class ControlConfig(TimedWindows):
     """Knobs for loading a frozen surrogate and training a DPC policy."""
 
     # ── Sys-id model to control against ──────────────────────────
-    # The model run to control against. Empty: the latest finished one.
+    # The model run to control against (required): its MLflow run id, from any experiment.
     sysid_run_id: str = ""
     # Optional override for the run's artifacts directory.
     run_dir: Optional[str] = None
@@ -41,15 +42,17 @@ class ControlConfig(TimedWindows):
     weights: Optional[str] = None
 
     # ── Data ─────────────────────────────────────────────────────
-    # The record (`common.data_file`). The columns the objective, a window or a bound
-    # names that are not the surrogate's — a comfort band, a tariff — are columns no role
-    # claims in that record: they reach the policy and the loss, never the surrogate.
+    # Declare controller references such as comfort limits and tariffs in columns.R
+    # in the data file. The model uses only Y, U and D.
     data_file: str = "data.yaml"
+    # Maximum deviation of each timestamp interval from the nominal step, in seconds.
+    # Use 0 for exact spacing. Timestamps are never resampled.
+    timestep_tolerance_seconds: float = DEFAULT_TIMESTEP_TOLERANCE_SECONDS
     # Training windows per optimizer step.
     batch_size: int = 256
-    # The same record against another band or tariff. Each file replaces the columns
-    # it shares with the record it matches by timestamp, and adds a pass over the
-    # training windows. Dev and test take no draws: to score a held-out tariff, point
+    # Each draw contains matching timestamps and one or more declared R columns.
+    # It replaces those references in an extra copy of the training record.
+    # Dev and test take no draws. To score a held-out tariff, point
     # `test` at a file holding it. Relative paths are read from the working directory.
     draws: list[str] = field(default_factory=list)
     # Divisor per reference column that bounds no Y column (a tariff, a power
@@ -71,7 +74,7 @@ class ControlConfig(TimedWindows):
     # Time between the starts of dev windows. Training windows start at any row
     # of the records, drawn afresh at every step. null: a whole `horizon`.
     dev_stride: Optional[Time] = None
-    # What the policy reads, any column of the record, listed only if it is read:
+    # What the policy reads, any declared column, listed only if it is read:
     # `{column: {past: n, future: m}}`, steps before and after the current one. A
     # Y or U column takes no `future` (not yet measured, or the policy's own output);
     # any other column requires one. A U column's window ends at the previous step, the
@@ -90,7 +93,7 @@ class ControlConfig(TimedWindows):
     # same names. A term is `{column: Band Low, target: Zone, map: relu, norm: 1}`:
     # a `relu` term is a lower bound on `target`, an `nrelu` one an upper bound,
     # and `{column: power, norm: 1, weight: Tariff}` prices what `power_channels`
-    # meters. A band or a tariff is a column of the record no role claims. See
+    # meters. Declare bands and tariffs in columns.R. See
     # `nt docs control` for every map. Two flat dicts, so a gain can be swept
     # with --set without restating the table. Values are used as supplied.
     # Unit labels are optional metadata. Prepare compatible scales before training.
@@ -188,6 +191,12 @@ class ControlConfig(TimedWindows):
             POLICY_BOUND_METHODS, POLICY_NONLIN, policy_catalog,
         )
 
+        if not str(self.sysid_run_id or "").strip():
+            raise ValueError(
+                "sysid_run_id is required: the model run to control against. Set it "
+                "with `--set sysid_run_id=<model run id>`, or with a line "
+                "`sysid_run_id: <model run id>` in the control config "
+                "(control_configs/custom.yaml).")
         check_one_of(self, "policy", [*policy_catalog, "mpc"])
         check_one_of(self, "progress", list(PROGRESS_LEVELS))
         check_one_of(self, "policy_nonlin", list(POLICY_NONLIN))

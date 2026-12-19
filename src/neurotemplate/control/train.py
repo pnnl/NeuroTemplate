@@ -27,12 +27,12 @@ from neurotemplate._typing import beartype
 
 from neurotemplate.metrics.card import RESULTS_DIR
 from neurotemplate.metrics.run_summary import write_run_summary
+from neurotemplate.common.data_file import MODEL_ROLES, load_data_file
 from neurotemplate.common.tracking import load_mlflow, save_checkpoint, tracked_run
 from neurotemplate.modeling.experiment import resolve_device, set_seeds, set_threads
 
 from neurotemplate.control.config import ControlConfig
 from neurotemplate.control.load import load_frozen_dynamics
-from neurotemplate.control.load import latest_model_run
 from neurotemplate.control.losses import (
     extend_norm_stats, fill_reference_scale, resolve_objective,
 )
@@ -40,6 +40,7 @@ from neurotemplate.control.windows import (
     build_loaders, fill_start_box, horizons, load_control_splits, shortest_test_rollout,
 )
 from neurotemplate.control.controller import build_controller, describe_controller
+from neurotemplate.control.policy import check_schedules
 from neurotemplate.metrics.sensitivity import command_sensitivity
 from neurotemplate.control.closed_loop import (
     build_closed_loop, build_control_loss, build_problem, power_term,
@@ -92,12 +93,18 @@ def train_control(cfg: ControlConfig,
 
     # Point MLflow at the sys-id tracking store *before* loading the run.
     load_mlflow().set_tracking_uri(cfg.location)
-    cfg.sysid_run_id = cfg.sysid_run_id or latest_model_run()
 
     dyn_sys, dyn_node, sysid_cfg, nm_mapping, sysid_stats = (
         load_frozen_dynamics(cfg.sysid_run_id, cfg.run_dir, cfg.weights,
                              device=cfg.device)
     )
+    # A controller may add references after the surrogate was trained.
+    references = load_data_file(cfg.data_file).columns["R"]
+    model_columns = {c for role in MODEL_ROLES for c in nm_mapping[role]}
+    overlap = sorted(set(references) & model_columns)
+    if overlap:
+        raise ValueError(f"{cfg.data_file}: columns.R overlaps the frozen model: {overlap}")
+    nm_mapping = {**nm_mapping, "R": references}
     # The windows mean nothing before the surrogate says the timestep.
     cfg.steps_per_hour = sysid_cfg.steps_per_hour
     # The objective's names resolve against the surrogate's columns, so this
@@ -115,6 +122,8 @@ def train_control(cfg: ControlConfig,
     fill_reference_scale(objective, cfg, train_dfs)
     fill_start_box(cfg, dyn_sys, nm_mapping, train_dfs)
     norm_stats = extend_norm_stats(objective, cfg, sysid_stats)
+    check_schedules(cfg, nm_mapping, norm_stats,
+                    {"train": train_dfs, "dev": dev_dfs, "test": test_dfs})
     train_batches, dev_batches = build_loaders(
         cfg, sysid_cfg, nm_mapping, train_dfs, dev_dfs,
     )
@@ -160,6 +169,7 @@ def train_control(cfg: ControlConfig,
         logout=["train_loss", "dev_loss", "time"] + term_keys,
     ) as logger:
         snapshot_hooks(hooks, CONTROL_SNAPSHOT, logger)
+        logger.log_dict(nm_mapping, name="nm_mapping.json")
         best_dev = train_time_s = trained_balance = None
         if trains:
             cl_system, best_dev, train_time_s = train_policy(
@@ -171,13 +181,17 @@ def train_control(cfg: ControlConfig,
                 loss, run_objective_pass(problem, balance_batch))
         else:
             save_checkpoint(logger, problem.state_dict())
-            policy_node.callable.solves.clear()   # count the evaluation's solves only
+            mpc = policy_node.callable
+            mpc.solves.clear()   # count the evaluation's solves only
+            mpc.failed = mpc.diverged = 0
 
         results, out = evaluate_closed_loop(
             cfg, sysid_cfg, cl_system, test_dfs, nm_mapping, norm_stats,
         )
         if not trains:
-            arch["solves"] = list(policy_node.callable.solves)
+            arch["solves"] = list(mpc.solves)
+            arch["failed_windows"] = mpc.failed
+            arch["diverged_windows"] = mpc.diverged
 
         if cfg.plot:
             # `t` is elapsed seconds from each file's first row, so the plots

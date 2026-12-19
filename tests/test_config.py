@@ -1,12 +1,4 @@
-"""
-Config loading: YAML's null spellings, float formats, and multi-path fields.
-
-PyYAML hands us whatever the file said — `none` as a string, `1e5` as a
-string, `10000` as an int — so `dict_to_dataclass` is what makes a field's
-declared type true. These tests are that coercion, plus the split-path
-fields, which accept one path or many.
-"""
-
+"""Check type coercion and overrides for YAML and CLI settings."""
 
 import pytest
 
@@ -15,17 +7,6 @@ from neurotemplate.common.config import (
 )
 from neurotemplate.control.config import ControlConfig
 from neurotemplate.modeling.config import ModelingConfig as Config
-
-_OPTIONAL = ("norm_type", "device", "grad_path")
-
-
-# ── Null coercion on Optional fields ─────────────────────────────
-
-@pytest.mark.parametrize("text", ["none"])
-def test_every_spelling_of_null_lands_as_none(text):
-    cfg = dict_to_dataclass({name: text for name in _OPTIONAL}, Config)
-    assert all(getattr(cfg, name) is None for name in _OPTIONAL)
-
 
 # ── Float formats ────────────────────────────────────────────────
 

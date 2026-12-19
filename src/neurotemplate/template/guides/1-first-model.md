@@ -10,7 +10,7 @@ good it is. Run every command from this folder. If `nt` is not found, put
    learning. Split one record in time order: four weeks, one and one is a
    fine start.
 
-   Each file has one row per timestep, evenly spaced, and a time column
+   Each file has one row per timestep (±10 seconds by default) and a time column
    named `timestamp`, `time`, `date` or `datetime`. If your files have
    different names or paths, just change the paths in `data.yaml`.
 
@@ -41,11 +41,13 @@ good it is. Run every command from this folder. If `nt` is not found, put
      Y: [Zone 1 Temp]
      U: [Zone 1 Heat]
      D: [Outdoor Temp, Solar]
+     R: []
    ```
 
    - `Y`: what the model predicts. Zone temperatures, meters.
    - `U`: what a controller will set. Setpoints, heat or valve commands.
    - `D`: what you know without the building. Weather, schedules.
+   - `R`: references used only by the controller. Leave this empty for now.
 
    Leave a column out and the model ignores it. Put a name with brackets, a
    colon or a `#` in quotes: `"Zone Temp [°C]"`.
@@ -105,9 +107,8 @@ Good to know:
   one row when you prepare the data. The library never shifts it for you.
 - **A meter is a Y, never a D.** D is what a forecast or a schedule could
   tell you in advance. Nothing forecasts a meter.
-- **A price or a comfort band goes in no role.** As a D, the model would
-  learn that the price drives the building. A controller's objective reads
-  it straight from the file.
+- **Put prices and comfort bands in R.** A controller can use them without
+  teaching the model that the price drives the building.
 - **A counter that only grows** (total kWh) can't be learned from. Use what
   it adds each step instead.
 - **Drop a column that never changes in `train.csv`.** The model has never

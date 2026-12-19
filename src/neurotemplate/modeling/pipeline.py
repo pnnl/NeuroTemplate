@@ -36,7 +36,7 @@ from pandas import DataFrame
 from neurotemplate._typing import beartype
 
 from neurotemplate.modeling.config import ModelingConfig
-from neurotemplate.common.data_file import ROLES, load_data_file, nm_mapping as read_roles
+from neurotemplate.common.data_file import MODEL_ROLES, load_data_file, nm_mapping as read_roles
 from neurotemplate.common.data_utils import (
     check_complete,
     compute_norm_stats,
@@ -86,7 +86,9 @@ from neurotemplate.metrics.physics import (
 
 def resolve_nm_mapping(cfg: ModelingConfig, df: DataFrame) -> dict[str, list[str]]:
     """The run's column roles, from `data.yaml`, checked against this record."""
-    return read_roles(load_data_file(cfg.data_file), list(df.columns))
+    mapping = read_roles(load_data_file(cfg.data_file), list(df.columns))
+    # Controller references can change independently of the frozen model.
+    return {key: mapping[key] for key in (*MODEL_ROLES, "t")}
 
 
 def resolve_block_spec(hooks, nm_mapping: dict[str, list[str]], cfg: ModelingConfig):
@@ -131,7 +133,7 @@ def prepare_data(cfg: ModelingConfig, hooks) -> PreparedData:
     # checked every file carries the same columns.
     nm_mapping = resolve_nm_mapping(cfg, train_raws[0])
     for name, dfs in (("train", train_raws), ("dev", dev_raws), ("test", test_raws)):
-        check_complete(dfs, [c for role in ROLES for c in nm_mapping[role]], name)
+        check_complete(dfs, [c for role in MODEL_ROLES for c in nm_mapping[role]], name)
     block_spec = resolve_block_spec(hooks, nm_mapping, cfg)
     fill_spinup(cfg, nm_mapping, block_spec)
     cfg.fill_windows(min(len(df) for df in test_raws))
@@ -371,7 +373,7 @@ def _run_physics_checks(
     cfg, dyn_sys, nm_mapping, norm_stats, synth_cfg, freq_s,
     plot_run_dir, logger, grad_masks=None,
 ) -> Optional[ScenarioOutcome]:
-    """Assert the three physics scenarios; plot their traces if plotting is on.
+    """Assert the four physics scenarios; plot their traces if plotting is on.
 
     Returns None when the use case opted out (`synth_cfg` hook returns None).
     """
@@ -544,7 +546,8 @@ def run_summary_metrics(test_results: TestResults) -> dict[str, float]:
 # cfg.seed + ensemble_seeds - 1 (the primary, seed + 0, is trained by
 # train_and_evaluate itself) and reduces the per-seed results to an
 # EnsembleSpread. No block, family, or hook ever sees a seed — this loop
-# is the only place one is threaded, via the global RNG set_seeds() reseeds.
+# is the only place one is threaded: member i reseeds the global RNG and
+# trains on a config copy at seed + i, which seeds its batch sampler.
 
 
 def _tau_slow_by_channel(arch: dict) -> dict[str, float]:
@@ -629,9 +632,10 @@ def _run_ensemble_members(
         if cfg.progress != "silent":
             print(f"Training ensemble member {i + 1}/{cfg.ensemble_seeds} "
                   f"(seed={cfg.seed + i})...")
+        # The member's own seed reaches its batch sampler too, not just the global RNG.
         set_seeds(cfg.seed + i)
         dyn_sys, _ = fit_dynamics(
-            quiet_cfg,
+            replace(quiet_cfg, seed=cfg.seed + i),
             train_dfs=train_dfs, dev_dfs=dev_dfs,
             nm_mapping=nm_mapping, grad_masks=grad_masks, norm_stats=norm_stats,
             head_stack=head_stack, block_spec=block_spec, logger=None,
@@ -686,8 +690,12 @@ def train_and_evaluate(
     # Reseed here rather than trust the caller to have left the RNG at
     # cfg.seed: the ensemble loop below reseeds at cfg.seed + i for i > 0,
     # and the primary (i = 0) needs the same explicit contract rather than
-    # an implicit "whatever the caller last seeded".
-    set_seeds(cfg.seed)
+    # an implicit "whatever the caller last seeded". A random seed (-1) is
+    # resolved once, here, so every member derives from the same base.
+    cfg = replace(cfg, seed=set_seeds(cfg.seed))
+    logger.log_dict({"base_seed": cfg.seed,
+                     "member_seeds": [cfg.seed + i for i in range(cfg.ensemble_seeds)]},
+                    name="seeds.json")
     dyn_sys, best_dev_loss = fit_dynamics(
         cfg,
         train_dfs=train_dfs, dev_dfs=dev_dfs,

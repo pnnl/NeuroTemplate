@@ -257,12 +257,17 @@ def test_unsupported_signed_terms_are_refused(tmp_path, entry, match):
 ])
 def test_labels_do_not_change_arithmetic(tmp_path, meter, weight):
     hooks = f"def power_channels(nm): return [{meter!r}, {DX_P!r}]"
-    s = _setup(tmp_path, hooks=hooks, horizon="10m", reference_scale={weight: 1.0},
-               losses={"cost": {**SIGNED["cost"], "weight": weight}})
+    s = _setup(tmp_path, hooks=hooks, horizon="10m", losses=SIGNED)
     data, h = _data(s, fan=lambda r: -1200.0, dx=lambda r: 200.0)
     nm = s["nm"]
-    nm["Y"][nm["Y"].index(FAN_P)] = meter
-    columns = resolve_objective(s["cfg"], nm).r_columns
+    cfg = s["cfg"]
+    cfg.losses["cost"] = {**SIGNED["cost"], "weight": weight}
+    for role, old, new in (("Y", FAN_P, meter), ("R", TARIFF, weight)):
+        nm[role][nm[role].index(old)] = new
+        cfg.policy_window[new] = cfg.policy_window.pop(old)
+        s["norm_stats"][new] = s["norm_stats"].pop(old)
+    cfg.reference_scale = {weight: 1.0}
+    columns = resolve_objective(cfg, nm).r_columns
     data["R"][..., columns.index(weight)] = 0.20
     assert _training(s, data) == pytest.approx(-200.0)
     assert _runtime(s, data, h) == pytest.approx(-200.0)

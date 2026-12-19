@@ -7,9 +7,10 @@ dev: data/dev.csv
 test: data/test.csv
 # `nt model train` lists the record's columns while these are empty, to sort into roles.
 # Y: what the model predicts. U: what a controller writes. D: what is known without
-# the plant. A column left out is not read by the model; a band or a tariff sits in the
-# record that way, and the controller's objective just names it.
+# the plant. R: controller references such as comfort limits, schedules and prices.
+# The model uses only Y, U and D. Unassigned columns are ignored.
 columns:
   Y: []
   U: []
   D: []
+  R: []

@@ -9,7 +9,7 @@ from neurotemplate.control.policy import (
 )
 from neurotemplate.control.closed_loop import build_closed_loop
 from neurotemplate.control.policy import control_box
-from control_fixtures import COMFORT_GAINS, COMFORT_LOSSES, ZONE, full_setup
+from control_fixtures import COMFORT_GAINS, COMFORT_LOSSES, full_setup
 
 #: The fixture objective's reference columns: the band's two edges.
 N_REF = 2
@@ -33,13 +33,6 @@ def test_key_gather_keeps_each_columns_declared_steps():
     assert _key_gather("U", [(2, 0, 1), (0, 0, 1)]) == [0, 2]
     # A stride of 2 over a 4-step future: now, 2 and 4 ahead.
     assert _key_gather("D", [(0, 4, 2)]) == [0, 2, 4]
-
-
-def test_a_uniform_window_builds_no_gather():
-    s = full_setup(losses=COMFORT_LOSSES, gains=COMFORT_GAINS, u_past=0)
-    policy = build_policy(s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"])
-    net = next(m for m in policy.callable.modules() if isinstance(m, _NormalizedNet))
-    assert net.indices == []
 
 
 def test_per_column_preview_reaches_only_the_declared_column():

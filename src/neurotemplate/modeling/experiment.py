@@ -3,8 +3,8 @@ Training loop and utilities.
 
 Uses a standard Neuromancer Problem (no subclass needed). Physics losses
 are proper Neuromancer Loss objects inside PenaltyLoss, so they flow
-through Problem.forward() and appear in the Trainer's output dict with
-the correct labels (e.g., 'train_grad_penalty'). See loss.py for which
+through Problem.forward() and appear in the output dict `common.fit` logs,
+with the correct labels (e.g., 'train_grad_penalty'). See loss.py for which
 terms are train-only.
 """
 
@@ -81,7 +81,7 @@ def set_threads(threads: Optional[int]) -> None:
     torch.set_num_threads(os.cpu_count() if threads is None else threads)
 
 
-# ── Build Trainer ────────────────────────────────────────────────
+# ── Build the problem and its batches ────────────────────────────
 
 @beartype
 def build_trainer(

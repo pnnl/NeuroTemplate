@@ -75,15 +75,30 @@ move. Retrain affected policies and regenerate exports before comparing runs.
 
 ## What you provide
 
-An objective, in `control_configs/custom.yaml`, run with `nt control train --config custom`.
-That and the column roles are all a run needs:
-the latest model run is its surrogate, and everything else is a default it prints. `nt docs config`
+An objective and the model run to control against (`sysid_run_id`), in
+`control_configs/custom.yaml`, run with `nt control train --config custom`.
+Those and the column roles are all a run needs: there is no default surrogate, and
+everything else is a default it prints. `nt docs config`
 lists every setting; `nt docs hooks` the hooks, all optional, of which `power_channels` is the one
-a `power` term needs. Column roles come from the surrogate, and the record from `data.yaml`.
+a `power` term needs. The frozen surrogate supplies Y, U and D. Declare references under
+`columns.R` in `data.yaml` alongside those roles. A project might use the following mapping.
+
+```yaml
+columns:
+  Y: [Zone Temperature]
+  U: [Cooling Setpoint]
+  D: [Outdoor Temperature]
+  R: [Band Low, Band High, Tariff]
+```
+
+You can add references after training the model. Older projects must declare
+their references before training a controller. Train a new policy to save
+the input mapping used for reload and export.
 
 ```bash
-nt control train --set sysid_run_id=<another model run>
-nt control train --config debug   # 4 steps, to the end
+nt control train --config custom --set sysid_run_id=<model run id>
+# 4 steps, to the end:
+nt control train --config debug --set sysid_run_id=<model run id>
 ```
 
 ## The objective is a table over named columns
@@ -104,14 +119,24 @@ column on both sides is a tracked schedule. The reductions do not depend on
 the horizon, and terms are in physical units by default, so a gain is an
 exchange rate per °C or per W. Gains therefore do not port between plants.
 
+**`norm` is a power mean per window**, `(mean_t |h|^q)^(1/q)`, then averaged
+over the batch's windows. With `norm: 2`, a window whose two scored steps sit
+3 °C and 4 °C below the band scores √((3² + 4²)/2) = √12.5 ≈ 3.54 °C: not the
+raw 2-norm, 5, and not the mean, 3.5, that `norm: 1` gives. Being a mean, the
+value stays in the operand's units and does not grow with the window: a gain
+tuned on 48-step windows means the same on 96, where a raw 2-norm would grow
+by √2. A larger `norm` moves the value toward the window's worst step, 4 here,
+so at the same gain it weighs peaks more. Gains from an MPC formulation that
+sums squares over the horizon do not carry over.
+
 The set of regulated outputs is derived from the `relu` and `nrelu` rows,
 and the reportcard scores bands and band changes against exactly those.
 
-**Reference columns are columns of the record no role claims.** A name that is neither
-a surrogate column nor `power`, such as a band, a schedule or a tariff, is read from the
-record. The objective just names it. The policy reads it if its window lists it; the surrogate
-never does. Dividing it for the policy is by its target's stats if it bounds a Y column, and
-otherwise by `reference_scale`, set from its largest magnitude and printed unless you set it.
+The controller uses the subset of R named by the objective, policy window or
+control bounds, in declaration order. Unassigned CSV columns are ignored.
+The policy reads a reference when its window lists it. A reference bounding
+a Y column uses that target's normalization. Other references use
+`reference_scale`, which defaults to the largest training magnitude.
 
 ## Signed power and weighted energy
 
@@ -252,9 +277,10 @@ and it then holds the band better on a tariff it has not seen:
 draws: [data/tariff_later.csv, data/tariff_earlier.csv]
 ```
 
-Each file replaces the columns it shares with the record, matched by timestamp, and adds a pass over the
-training windows. With several records, a draw applies to the one its timestamps match, and matching none
-is a loud error. Dev and test take no draws; to score a held-out tariff, point `test` at a file holding it.
+Each file contains timestamps and one or more declared R columns. It replaces only those
+references and adds a pass over the training windows. Its timestamps must match one
+training record exactly. Dev and test use the original records. To score a held-out
+tariff, point `test` at a file holding it.
 
 ## Bounds: where each command may go
 
@@ -288,6 +314,15 @@ Bounds that read other commands are mapped after them, in whatever order
 they are declared; bounds that read each other in a cycle are refused. A column a bound reads must be
 in `policy_window`, so the deployed policy is handed it.
 
+A low above its high leaves no command, and nothing picks a side. A record whose bounds cross whatever
+is commanded is refused before training, naming the split, file, time and both limits. A crossing that
+depends on what is commanded (cooling 2 °C above a heating setpoint that may reach the ceiling) stops
+the rollout or plan with `ValueError`, naming the step, the windows and both limits; the exported
+`Policy` raises `ValueError` the same way, before returning any command. In C, check
+that `nt_policy_act` returned zero before using the commands (see [EXPORT.md](EXPORT.md)).
+Equal sides force the command. The reportcard counts "at a bound" against the limits in force at each step, forced steps
+apart, and commands outside the training record's range separately.
+
 Nothing is rounded to an actuator's resolution; that is the building
 management system's job. Smoothness comes from a `first_difference` row.
 
@@ -306,6 +341,21 @@ it saw. `max_iters` caps it, so a solve always ends, and ends the same way on an
 gives the steps the test windows' solves took and how often one hit the cap; a cap hit means a window was
 still improving. A deadline belongs to deployment: the exported `Policy.act(..., time_s=)` stops planning
 at it.
+
+Only a finite objective scores a plan. A window whose objective is NaN or infinite at every step has
+failed: it issues no command (NaN in the rollout; the reportcard counts these), never its unscored start,
+and its batch-mates plan as they would alone. A window that went nonfinite after a finite plan commands
+that earlier plan, and the reportcard says how often. Exported, `Policy.act` raises `RuntimeError`;
+`Policy.act_batch` returns NaN for a failed window, and `Policy.status` gives each window's
+`patience`, `max_iters`, `deadline` or `failed` (`Policy.diverged` the earlier-plan case).
+
+A missing command or nonfinite comfort outcome makes the pooled violation rate unavailable.
+`nt control gap` compares only windows with finite controller commands, a finite controller
+objective and at least one finite plan. It reports how many windows both rows share and counts
+controller and plan failures separately. If no pairs remain, the comparison stops with an error.
+
+Training stops at a NaN or infinite training loss or gradient before the update, naming the step, with the
+weights from the step before (`RuntimeError`). A nonfinite dev loss, -inf included, is never kept as best.
 
 A trained policy is one forward pass per step and MPC is a solve, so the choice is compute against what
 `nt control gap` says a policy leaves on the table. Both are scored the same way, and both export (MPC with
@@ -377,7 +427,8 @@ from neurotemplate.control.config import ControlConfig
 from neurotemplate.control.load import load_trained_policy
 from neurotemplate.control.train import train_control
 
-cfg = load_config("control_configs/custom.yaml", ControlConfig)
+cfg = load_config("control_configs/custom.yaml", ControlConfig,
+                  {"sysid_run_id": model_run_id})
 run = train_control(cfg)  # run.run_id, run.results (the test closed loop)
 policy_node, cl_system, cfg, sysid_cfg, nm_mapping, norm_stats = (
     load_trained_policy(run.run_id))

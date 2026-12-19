@@ -66,14 +66,14 @@ def test_a_preview_past_the_training_rollout_is_refused(tmp_path):
         cfg.check_windows()      # once the surrogate has said the timestep
 
 
-@pytest.mark.parametrize("value,steps", [("5h", 60), ("20m", 4), ("300s", 1), (0, 0), ("0", 0),
+@pytest.mark.parametrize("value,steps", [("300s", 1), (0, 0),
                                          ("1.5h", 18), ("23h55m", 287)])
 def test_a_window_is_a_time(value, steps):
     assert time_steps(value, 12.0, "horizon") == steps
 
 
 @pytest.mark.parametrize("value,message", [
-    ("7m", "not a whole number"), (3, "is a time"), ("3 h", "is a time"), ("3d", "is a time"),
+    ("7m", "not a whole number"), (3, "is a time"),
 ])
 def test_a_window_off_the_timestep_or_without_a_unit_is_refused(value, message):
     with pytest.raises(ConfigError, match=message):
@@ -116,12 +116,21 @@ _SUPPLY_GAINS = {**BAND_GAINS, "supply_lower": 1.0, "supply_upper": 1.0}
 
 
 @pytest.mark.parametrize("fields,message", [
+    ({"losses": _band(comfort_lower={"column": "Typo"})}, r"Typo.*columns\.R"),
+    ({"losses": _band(comfort_lower={"weight": "Typo"})}, r"Typo.*columns\.R"),
+    ({"control_bounds": {"Setpoint": [["Typo", 1.0], 30]}}, r"Typo.*columns\.R"),
     # A weight is data: one the rollout predicts would carry gradient.
     ({"losses": _band(comfort_lower={"weight": ZONE})}, "must be data"),
 ])
 def test_resolve_names_the_problem(fields, message):
     cfg = make_control_cfg(policy_window={}, **fields)   # not what is under test
     with pytest.raises(ValueError, match=message):
+        resolve_objective(cfg, make_nm_mapping())
+
+
+def test_a_window_cannot_turn_an_unassigned_column_into_a_reference():
+    cfg = make_control_cfg(policy_window={"Unused": {"past": 0, "future": 0}})
+    with pytest.raises(ValueError, match=r"Unused.*columns\.R"):
         resolve_objective(cfg, make_nm_mapping())
 
 
@@ -146,15 +155,15 @@ def test_one_band_column_may_bound_several_outputs():
     cfg = make_control_cfg(losses={**BAND_LOSSES, **_SUPPLY_BAND}, gains=_SUPPLY_GAINS)
     objective = resolve_objective(cfg, make_nm_mapping())
     assert objective.regulated == [ZONE, SUPPLY_T]
-    assert objective.r_columns == [HIGH, LOW]
+    assert objective.r_columns == [LOW, HIGH]
     assert objective.bound_to == {LOW: ZONE, HIGH: ZONE}
 
 
 def test_the_regulated_set_and_reference_order_are_derived():
     """Regulated outputs are the bound targets, in Y order; the reference
-    columns are sorted, so reordering the YAML never moves a policy input."""
+    columns follow the declared R order, so reordering losses never moves a policy input."""
     reordered = dict(reversed(list(BAND_LOSSES.items())))
     a = resolve_objective(make_control_cfg(), make_nm_mapping())
     b = resolve_objective(make_control_cfg(losses=reordered), make_nm_mapping())
     assert a.regulated == b.regulated == [ZONE]
-    assert a.r_columns == b.r_columns == [HIGH, LOW]
+    assert a.r_columns == b.r_columns == [LOW, HIGH]

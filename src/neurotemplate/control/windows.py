@@ -26,10 +26,10 @@ steps reads real rows, not SystemPreview's `nearest` copy of the final one.
 The closed loop trims them back to Hmax + P after the rollout
 (`closed_loop.ForecastSystem`), so everything downstream sees P scored steps.
 
-R is the record's columns no role claims that the run names, windowed by the same
+R contains the declared references the run uses, windowed by the same
 `sliding_windows` call as the rest. It is a key the rollout never writes, so it passes
 through SystemPreview untouched and never reaches the dynamics, whose Node reads only
-yn, U and D. A draw (`cfg.draws`) is the record again with some columns replaced, one
+yn, U and D. A draw (`cfg.draws`) is the record again with some R columns replaced, one
 more record in the pool training windows are drawn from (`common.sampler`).
 
 The closed-loop System rolls out with start_iter = Hmax - 1 and an explicit
@@ -49,13 +49,14 @@ from __future__ import annotations
 import torch
 from pandas import DataFrame
 
+from neurotemplate.common.data_file import MODEL_ROLES
 from neurotemplate.common.data_utils import (
-    check_complete, get_data, get_data_splits, sliding_windows,
+    check_complete, get_data_splits, read_timestamped_csv, sliding_windows,
 )
 from neurotemplate.common.sampler import WindowSampler, fixed_batches
 from neurotemplate.modeling.dynamics import rc_network_zones
 from neurotemplate.control.losses import (
-    POWER, ROLE_KEYS, Objective, check_weights, resolve_objective,
+    ROLE_KEYS, Objective, check_weights, resolve_objective,
 )
 
 from neurotemplate._typing import beartype
@@ -114,17 +115,23 @@ def power_inputs(data: dict, hmax: int) -> tuple:
             data["D"][:, scored_steps("D", hmax, held=True), :])
 
 
-def _with_draw(path: str, records: list[DataFrame]) -> DataFrame:
-    """The record `path`'s timestamps match, with every column they share replaced: the
-    same weeks against another band or tariff. Matching no record is a refusal, and so
-    is a column the record does not have, which could only be a typo."""
-    draw, _ = get_data(path)
+def _with_draw(path: str, records: list[DataFrame], references: list[str]) -> DataFrame:
+    """Overlay declared R columns on the record with matching timestamps."""
+    # Exact index equality below also verifies the cadence against the checked record.
+    draw = read_timestamped_csv(path)
+    invalid = sorted(set(draw.columns) - set(references))
+    if invalid or draw.columns.empty:
+        raise ValueError(f"draw {path} must contain only references declared in columns.R "
+                         f"and at least one such column. Invalid columns: {invalid}")
     for record in records:
         if record.index.equals(draw.index):
             stray = sorted(set(draw.columns) - set(record.columns))
             if stray:
                 raise ValueError(f"draw {path} has column(s) {stray} that its record does not.")
-            return record.assign(**{c: draw[c] for c in draw.columns if c != "sec_elapsed"})
+            overlaid = record.assign(**draw)
+            # The record's own columns are checked with it first, so a bad value here is the draw's.
+            overlaid.attrs["path"] = str(path)
+            return overlaid
     spans = [f"{r.index[0]} to {r.index[-1]} ({len(r)} rows)" for r in records]
     raise ValueError(f"draw {path} covers {draw.index[0]} to {draw.index[-1]} ({len(draw)} rows), "
                      f"which matches no training record: {spans}. A draw carries exactly its "
@@ -142,16 +149,13 @@ def load_control_splits(
     """
     objective = resolve_objective(cfg, nm_mapping)
     train, dev, test, _ = get_data_splits(cfg)
-    train = train + [_with_draw(path, train) for path in cfg.draws]
-    read = [c for role in ("Y", "U", "D") for c in nm_mapping[role]] + objective.r_columns
+    references = nm_mapping.get("R", [])
+    train = train + [_with_draw(path, train, references) for path in cfg.draws]
+    read = [c for role in MODEL_ROLES for c in nm_mapping[role]] + objective.r_columns
     for split, frames in (("train", train), ("dev", dev), ("test", test)):
         missing = [c for c in objective.r_columns if c not in frames[0].columns]
         if missing:
-            raise ValueError(
-                f"{missing} are not columns of the surrogate (Y {nm_mapping['Y']}, U "
-                f"{nm_mapping['U']}, D {nm_mapping['D']}) or `{POWER}`, and the {split} "
-                f"record has no such column. It has: "
-                f"{[c for c in frames[0].columns if c != 'sec_elapsed']}")
+            raise ValueError(f"{split} record is missing references declared in columns.R: {missing}")
         check_complete(frames, read, split)
         check_weights(objective, frames, split)
     return train, dev, test

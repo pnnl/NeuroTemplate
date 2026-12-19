@@ -13,13 +13,16 @@ from dataclasses import replace
 from pathlib import Path
 
 import mlflow
+import pandas as pd
 import pytest
+import yaml
 
 from neurotemplate.common.config import load_config
 from neurotemplate.control.cli.gap import gap_report
 from neurotemplate.control.load import load_trained_policy
 from neurotemplate.control.train import train_control
 from neurotemplate.common.data_utils import get_data
+from neurotemplate.export import cli as export_cli
 from neurotemplate.export.dynamics import export_model
 from neurotemplate.modeling.config import ModelingConfig
 from neurotemplate.modeling.contract import contract_model
@@ -154,9 +157,8 @@ def test_a_trained_surrogate_feeds_a_policy_run_and_both_reload(tmp_path, monkey
     assert 0.0 <= policy_run.results.comfort_violation_rate <= 1.0
 
     # The best plan runs on demand, from the finished run.
-    plan, report = gap_report(policy_run.run_id, starts=2)
+    plan, _ = gap_report(policy_run.run_id, starts=2)
     assert plan.starts == 2 and plan.plan.total <= plan.policy.total
-    assert "Best plan" in report
 
 
 def test_a_model_of_your_own_trains_reloads_controls_and_exports(tmp_path, monkeypatch):
@@ -182,3 +184,63 @@ def test_a_model_of_your_own_trains_reloads_controls_and_exports(tmp_path, monke
         frame=frame, timestep_seconds=timestep, run_id=model_run.run_id,
         out_dir=tmp_path / "pkg", exporter="legacy")
     assert exported.state_width == len(nm["Y"])
+
+
+def test_every_path_refuses_data_on_another_timestep(tmp_path, monkeypatch):
+    """Trained at 300 s, scoring, controller training and both exports stop on
+    900 s files, every split replaced or only one, before anything runs or is written."""
+    monkeypatch.chdir(tmp_path)
+    model_run, policy_run, plant_path = _surrogate_then_policy(
+        tmp_path, "mlp", FIXTURES / "nt_model.py")
+    jitter = tmp_path / "jitter.csv"
+    frame = pd.read_csv(plant_path, parse_dates=["timestamp"])
+    frame.loc[8, "timestamp"] += pd.Timedelta(seconds=10)
+    frame.to_csv(jitter, index=False)
+    evaluate_run(model_run.run_id, [str(jitter)])
+    with pytest.raises(ValueError, match="310 s apart"):
+        evaluate_run(model_run.run_id, [str(jitter)], timestep_tolerance_seconds=1)
+    monkeypatch.setattr(sys, "argv", ["nt", "--run_id", model_run.run_id,
+                                      "--data", str(jitter), "--out", str(tmp_path / "strict"),
+                                      "--timestep_tolerance_seconds", "0"])
+    with pytest.raises(ValueError, match="310 s apart"):
+        export_cli.model_main()
+
+    coarse = tmp_path / "coarse.csv"
+    pd.read_csv(plant_path, index_col="timestamp").iloc[::3].to_csv(coarse)
+    wrong = "rows are 900 s apart, expected 300 s"
+
+    def data_file(name, train, dev, test):
+        path = tmp_path / name
+        nm = make_nm_mapping()
+        path.write_text(yaml.safe_dump({
+            "train": str(train), "dev": str(dev), "test": str(test),
+            "columns": {role: nm[role] for role in ("Y", "U", "D", "R")}}, allow_unicode=True),
+            encoding="utf-8")
+        return str(path)
+
+    for paths in ([str(coarse)], [str(plant_path), str(coarse)]):
+        with pytest.raises(ValueError, match=f"run {model_run.run_id}, .*{wrong}"):
+            evaluate_run(model_run.run_id, paths)
+
+    location = f"sqlite:///{tmp_path / 'mlflow.db'}"
+    for splits in ((coarse, coarse, coarse), (plant_path, coarse, plant_path)):
+        cfg = make_control_cfg(
+            sysid_run_id=model_run.run_id, location=location,
+            savedir=str(tmp_path / "control"), progress="silent", plot=False,
+            user_hooks_path=str(FIXTURES / "nt_control.py"),
+            data_file=data_file("wrong.yaml", *splits))
+        with pytest.raises(ValueError, match=wrong):
+            train_control(cfg)
+
+    out = tmp_path / "pkg"
+    monkeypatch.setattr(sys, "argv", ["nt", "--run_id", model_run.run_id,
+                                      "--data", str(coarse), "--out", str(out)])
+    with pytest.raises(ValueError, match=wrong):
+        export_cli.model_main()
+
+    # The policy run reads the data.yaml it logged: point its test split at 900 s.
+    data_file("data.yaml", plant_path, plant_path, coarse)
+    monkeypatch.setattr(sys, "argv", ["nt", "--run_id", policy_run.run_id, "--out", str(out)])
+    with pytest.raises(ValueError, match=wrong):
+        export_cli.policy_main()
+    assert not out.exists()

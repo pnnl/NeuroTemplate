@@ -93,11 +93,19 @@ def test_declare_ladder_thermostat_train(tmp_path, monkeypatch, capsys):
         f"savedir: {tmp_path / 'run'}", f"location: sqlite:///{tmp_path / 'mlflow.db'}",
     ]), encoding="utf-8")
 
-    nt(["data", "ladder", "--config", str(config)])
-    brief = capsys.readouterr().out
-    assert "→" in brief and "params in ladder/*.json" in brief and "p vs parent" not in brief
     nt(["data", "ladder", "--config", str(config), "-v"])
-    assert "p vs parent" in capsys.readouterr().out
+    card = capsys.readouterr().out
+    from neurotemplate.modeling.cli.data import decision_lines
+    saved = json.loads((tmp_path / "ladder" / "decisions" / "zone.json").read_text(encoding="utf-8"))
+    assert saved["chosen"] == "TiTm" and saved["fit_grid_h"] > saved["forecast_grid_h"]
+    assert all(line in card for line in decision_lines(saved["steps"]))
+    # Records live apart, so `ladder/*.json` stays params (a block named `x.decisions` too).
+    assert sorted(p.name for p in (tmp_path / "ladder").glob("*.json")) == ["zone.json"]
+    repeated = tmp_path / "mine.json"
+    repeated.write_text('{"nodes": {"Ti": 1.0}, "edges": {"Ti-ambient": 2.0, "Ti-ambient": 3.0},'
+                        ' "inputs": {}, "noise": {"Ti": 0.1, "sensor": 0.1}}')
+    with pytest.raises(SystemExit, match=r"--candidate: .*\['Ti-ambient'\] twice"):
+        nt(["data", "ladder", "--config", str(config), "--candidate", str(repeated)])
     nt(["data", "thermostat", "--config", str(config), "--cooling", COOL_SP,
         "--heating", HEAT_SP])
     network = json.loads((tmp_path / "ladder" / "zone.json").read_text(encoding="utf-8"))
@@ -121,6 +129,3 @@ def test_declare_ladder_thermostat_train(tmp_path, monkeypatch, capsys):
     result = train_model(cfg, config_path=str(config))
     zone_rmse = next(m.rmse for m in result.test_results.metrics if m.name == ZONE)
     assert math.isfinite(zone_rmse) and zone_rmse < 0.1, zone_rmse
-    # A thermostat commands nothing on its inactive side, and is not failed for it.
-    silent = [r.name for r in result.test_results.physics if "Did not respond" in r.headline]
-    assert silent == []

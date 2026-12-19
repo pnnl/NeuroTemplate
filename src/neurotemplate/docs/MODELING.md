@@ -10,7 +10,8 @@ visited, not only on its one-step error.
 The column roles are yours to set, in `data.yaml`. `Y` is what a controller or its
 objective needs, `U` is what a controller can command, and `D` is what you could know
 without the plant, such as weather or schedules, since a policy is later fed
-`D` from a forecast. A column no role claims is allowed, and each run lists it.
+`D` from a forecast. `R` declares controller references such as prices and comfort limits.
+The model ignores both R and unassigned columns.
 
 **Timing, by role.** `Y` at row t is sampled at t, or measured over the step
 that ends at t (a meter). `U` and `D` at row t are held over the step that
@@ -70,6 +71,14 @@ start `dev_stride` apart, a whole horizon by default; test windows `test_stride`
 | `gru` | black box | recurrent, with memory that outlives the input window |
 | `rc_network` | grey box | a thermal zone: a declared RC network, driven by a commanded input or another block's output, all physical |
 | `thermostat` | grey box | setpoints to heat: a tracker or latch with physical parameters, a block of its own |
+
+`nssm` and `lssm` give each history its own map. `fy` reads only the Y rows of the window,
+`fu` only the U rows, `fd` only the D rows, each at the lags `past` sets, and the step is
+their sum, plus the newest Y at `predicts: increment`. In `nssm` each map is a network, so
+the step is nonlinear in each history but has no cross terms: a command whose effect depends
+on the zone's state (a `u·y` product) cannot be expressed. In `lssm` each map is linear with
+a bias, so the step is a linear autoregressive model with exogenous inputs (ARX) over those
+lags, `Σ A_k y[t−k] + Σ B_k u[t−k] + Σ C_k d[t−k] + c`, in the model's normalised units.
 
 The black boxes are fully legitimate, particularly with gradient constraints (`grad_path`),
 and often fit best. Nothing bounds their long rollouts, so read the stability and physics
@@ -354,8 +363,21 @@ are the better guide to a surrogate for control.
 
 ## Preparing the record
 
-The loader refuses an unevenly spaced timestamp or a NaN; training never
-invents data. `neurotemplate.prep` has small functions for cleaning a
+The loader allows **10 seconds of jitter per interval** by default. A
+five-minute model accepts 290 through 310 seconds between adjacent rows.
+Timestamps must increase strictly. The loader keeps the original timestamps
+and elapsed times without filling gaps or resampling.
+
+For a new model, the median interval of the first training file sets the
+nominal step for every split. A trained model keeps its saved step. Window
+durations must still span a whole number of nominal steps.
+
+Set `timestep_tolerance_seconds: 2` in a model or control config, or pass
+`--set timestep_tolerance_seconds=2` when training. Use zero for strict
+spacing. Choose a tolerance smaller than your sampling interval to catch
+missing samples, especially for high-frequency data.
+
+`neurotemplate.prep` has small functions for cleaning a
 record yourself. They work on a pandas Series or DataFrame with a
 DatetimeIndex, and the library never calls them:
 
@@ -383,6 +405,11 @@ belongs in your prep script.
 # Score a run on other data.
 nt model load --run_id <run> --data data/next_week.csv
 ```
+
+Each interval is checked against the trained timestep. Override the saved
+tolerance with `--timestep_tolerance_seconds 2` on `nt model load` or with
+`evaluate_run(..., timestep_tolerance_seconds=2)`. Older runs default to
+10 seconds. Resample data on a different grid in your prep script.
 
 From Python, each command is one call, and a training call opens and closes
 its own MLflow run:

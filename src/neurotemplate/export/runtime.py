@@ -35,6 +35,7 @@ import sys
 import time
 import warnings
 from dataclasses import dataclass
+from numbers import Real
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -68,6 +69,24 @@ class State:
     u_history: np.ndarray         # [history_steps - 1, nu]
     d_history: np.ndarray         # [history_steps - 1, nd]
     hidden: Optional[np.ndarray]  # [1, state_width], None when cold
+
+
+def _limits(entry: dict, side, where: str):
+    """(low, high) of one `control_bounds` entry, `side(spec)` reading each side's
+    values; a crossing raises `ValueError`, naming the first window (and step).
+    Works on numpy arrays and torch tensors alike."""
+    low, high = side(entry["low"]), side(entry["high"])
+    crossed = np.asarray(low > high)
+    if crossed.any():
+        first = tuple(int(i) for i in np.argwhere(crossed)[0])
+        values = [np.broadcast_to(np.asarray(getattr(x, "detach", lambda: x)(), dtype=float),
+                                  crossed.shape)[first] for x in (low, high)]
+        raise ValueError(
+            f"control_bounds for {entry['column']!r} cross in {where} at "
+            f"(window{', step' if len(first) > 1 else ''}) {first}: low {entry['low']} = "
+            f"{values[0]:.6g} > high {entry['high']} = {values[1]:.6g}. No command meets "
+            "both; none is returned.")
+    return low, high
 
 
 def _load_spec(path: Path) -> dict:
@@ -339,6 +358,9 @@ class Policy:
         else:
             self._graph = _graph(policy_dir, "policy", self.spec)
         self._previous = None   # MPC's last plan, between `act` calls
+        # MPC only: each window's solve status and `diverged` from the last call.
+        self.status: list[str] = []
+        self.diverged: list[bool] = []
 
     def act(self, y, u_history=None, d=None, r=None,
             time_s: Optional[float] = None) -> dict[str, float]:
@@ -347,28 +369,55 @@ class Policy:
         Each argument is `[steps, n]` for that input (see `self.inputs`);
         only the inputs `self.inputs` names are read. `time_s`, for an MPC policy
         only, is the step's deadline: planning stops once that many seconds
-        have passed, if it has not converged first.
+        have passed, if it has not converged first. An MPC plan that never scored
+        finitely raises `RuntimeError`; `self.status` and `self.diverged` describe the solve.
         """
         windows = {"y": y, "u_history": u_history, "d": d, "r": r}
         feed = self._feed({name: None if windows[name] is None
                            else np.asarray(windows[name])[None] for name in self.inputs})
         if "mpc" in self.spec:
-            u, self._previous = self._planner.plan(feed, self._previous, time_s)
+            u, self._previous, self.status, self.diverged = self._planner.plan(
+                feed, self._previous, time_s)
+            if self.status[0] == "failed":
+                raise RuntimeError("the MPC plan never scored a finite objective "
+                                   "(NaN or infinite at every Adam step): no command.")
         elif time_s is not None:
             raise ValueError("time_s is an MPC policy's planning deadline; this "
                              "policy is one graph call and does not plan.")
         else:
-            u = self._graph(feed)[0]
+            u = self._run(feed)
         return {c: float(v) for c, v in zip(self.u_columns, u[0])}
 
     def act_batch(self, windows: Mapping[str, np.ndarray]) -> np.ndarray:
         """Commands for a batch of windows, `{input: [batch, steps, n]}` ->
         `[batch, n_u]`. For scoring many scenarios at once. An MPC policy
-        plans each from scratch here; `act` starts from its last plan."""
+        plans each from scratch here; `act` starts from its last plan. A window
+        whose plan failed is NaN, its `self.status` entry "failed"."""
         feed = self._feed(windows)
         if "mpc" in self.spec:
-            return self._planner.plan(feed, None)[0]
-        return self._graph(feed)[0]
+            u, _, self.status, self.diverged = self._planner.plan(feed, None)
+            return u
+        return self._run(feed)
+
+    def _run(self, feed: dict[str, np.ndarray]) -> np.ndarray:
+        """The graph's commands, once each is checked against the limits in force at
+        this step (`control_bounds`, absent from packages exported before the check)."""
+        u = self._graph(feed)[0]
+        columns = list(u.T)
+        u_index = {c: i for i, c in enumerate(self.u_columns)}
+
+        def side(spec):
+            if "value" in spec:
+                return spec["value"]
+            if spec["column"] in u_index:
+                return columns[u_index[spec["column"]]] + spec["offset"]
+            r = self.inputs["r"]
+            return feed["r"][:, r["current_row"], r["columns"].index(spec["column"])] \
+                + spec["offset"]
+
+        for entry in self.spec.get("control_bounds", []):
+            _limits(entry, side, "the policy's commands")
+        return u
 
     def reset(self) -> None:
         """Forget MPC's last plan, as at the start of a new episode."""
@@ -408,6 +457,11 @@ class _Planner:
     the best plan it saw; the solve ends when every window has stopped, at
     `max_iters` steps, or at a deadline the caller passes. The first step's
     command is the action.
+
+    Only a finite objective scores a plan. A window that never scored finitely has
+    "failed" and its command is NaN, never the unscored start; the others are
+    "patience", "max_iters" or "deadline". `diverged` marks a window that kept an
+    earlier finite plan after its objective went nonfinite.
     """
 
     def __init__(self, policy_dir: Path, spec: dict):
@@ -445,7 +499,8 @@ class _Planner:
         self.where = {c: (role, i) for role, cs in columns.items() for i, c in enumerate(cs)}
 
     def plan(self, feed: dict[str, np.ndarray], previous, time_s: Optional[float] = None):
-        """(first commands [batch, nu], the plan to start the next step from).
+        """(first commands [batch, nu], NaN where a window failed; the plan to start the
+        next step from; each window's status; each window's `diverged`).
         `time_s` stops the solve once that many seconds have passed."""
         torch = self.torch
         deadline = None if time_s is None else time.perf_counter() + time_s
@@ -468,22 +523,25 @@ class _Planner:
         best_share = share.detach().clone()
         wait = torch.zeros(n, dtype=torch.long)
         stopped = torch.zeros(n, dtype=torch.bool)
-        steps = 0
+        finite = torch.ones(n, dtype=torch.bool)
+        steps, ended = 0, "max_iters"
         while True:          # the library's `control.solver.solve`, step for step
             values = self._objective(share, y, applied, d, r)
             with torch.no_grad():
                 v = values.detach()
-                better = ~stopped & (v < best)
+                finite = torch.where(stopped, finite, torch.isfinite(v))
+                better = ~stopped & finite & (v < best)
                 best = torch.where(better, v, best)
                 best_share[better] = share[better]
-                improved = ~stopped & (torch.isinf(reference)
-                                       | (v < reference - self.rtol * reference.abs()))
+                improved = ~stopped & finite & (
+                    torch.isinf(reference) | (v < reference - self.rtol * reference.abs()))
                 reference = torch.where(improved, v, reference)
                 wait = torch.where(improved, torch.zeros_like(wait), wait + 1)
                 stopped |= wait >= self.patience
             if stopped.all() or steps == self.max_iters:
                 break
             if deadline is not None and time.perf_counter() >= deadline:
+                ended = "deadline"
                 break
             optimizer.zero_grad()
             # Summed over windows: each is its own problem (control.solver).
@@ -493,9 +551,12 @@ class _Planner:
             with torch.no_grad():
                 share.clamp_(0, 1)
                 share[stopped] = best_share[stopped]
+        failed = ~torch.isfinite(best)
+        status = ["failed" if bad else "patience" if halted else ended
+                  for bad, halted in zip(failed.tolist(), stopped.tolist())]
         with torch.no_grad():
-            u = self._commands(best_share, r)
-        return u[:, 0].numpy(), best_share
+            u = self._commands(best_share, r)[:, 0].masked_fill(failed[:, None], torch.nan)
+        return u.numpy(), best_share, status, (~finite & ~failed).tolist()
 
     @staticmethod
     def _from_applied(term: dict, is_command: bool) -> bool:
@@ -509,8 +570,7 @@ class _Planner:
         columns = list(u.unbind(-1))
         for entry in self.bounds:          # in the order the sides read each other
             j = self.where[entry["column"]][1]
-            low = self._side(entry["low"], columns, r)
-            high = self.torch.maximum(self._side(entry["high"], columns, r), low)
+            low, high = _limits(entry, lambda side: self._side(side, columns, r), "the plan")
             share = (columns[j] - self.umin[j]) / (self.umax[j] - self.umin[j])
             columns[j] = low + share * (high - low)
         return self.torch.stack(columns, dim=-1)
@@ -601,11 +661,60 @@ def _power_mean(torch, h, q: float, weight, signed: bool = False):
 # ── reproducing the shipped reference ────────────────────────────
 
 
+def max_differences(name: str, expected, actual, labels: list[str],
+                    row: str = "step") -> np.ndarray:
+    """Each column's largest |actual - expected| over two `[rows, len(labels)]`
+    arrays, after refusing what cannot be compared: another shape (one that
+    would broadcast included), or a non-finite value or difference, named by
+    its row and column."""
+    expected = np.asarray(expected, dtype=np.float64)
+    actual = np.asarray(actual, dtype=np.float64)
+    shape = (len(expected), len(labels))
+    if expected.shape != shape or actual.shape != shape:
+        raise ValueError(f"{name}: cannot compare {actual.shape} with the expected "
+                         f"{expected.shape}: both must be [{row}s, {len(labels)}].")
+    with np.errstate(over="ignore", invalid="ignore"):   # refused just below
+        difference = np.abs(actual - expected)
+    for what, values in (("expected", expected), ("got", actual),
+                         ("difference", difference)):
+        bad = np.argwhere(~np.isfinite(values))
+        if len(bad):
+            i, j = bad[0]
+            raise ValueError(f"{name}: {what} is {values[i, j]} at {row} {i}, "
+                             f"{labels[j]} ({len(bad)} non-finite value(s)).")
+    return difference.max(axis=0, initial=0.0)
+
+
+def check_scales(name: str, scales: Mapping[str, float]) -> None:
+    """Refuse a normalisation scale or tolerance that is not positive and finite."""
+    bad = {c: s for c, s in scales.items() if not (
+        isinstance(s, Real) and not isinstance(s, bool) and np.isfinite(s) and s > 0)}
+    if bad:
+        raise ValueError(f"{name} must be positive and finite; got {bad}.")
+
+
+def state_labels(width: int) -> list[str]:
+    return [f"state[{i}]" for i in range(width)]
+
+
+#: The model graphs a rollout runs, for naming where a comparison failed.
+MODEL_GRAPHS = "model (warm_start graph at step 0, step graph after)"
+
+
 def read_csv(path: str | Path) -> tuple[list[str], dict[str, np.ndarray]]:
-    """A CSV whose first column is an index -> (index, {column: float64 array})."""
+    """A CSV whose first column is an index -> (index, {column: float64 array}).
+    Refuses a repeated column name or a row of another length than the header."""
     with open(path, newline="", encoding="utf-8") as f:
         rows = list(csv.reader(f))
+    if not rows or not rows[0]:
+        raise ValueError(f"{path} has no header.")
     header, body = rows[0], rows[1:]
+    if len(set(header)) != len(header):
+        raise ValueError(f"{path} repeats a column name: {header}.")
+    ragged = [i for i, row in enumerate(body) if len(row) != len(header)]
+    if ragged:
+        raise ValueError(f"{path}: row {ragged[0]} has a different number of cells than "
+                         f"the header ({len(ragged)} such row(s)).")
     index = [row[0] for row in body]
     columns = {name: np.array([float(row[i]) for row in body])
                for i, name in enumerate(header) if i > 0}
@@ -620,11 +729,34 @@ def window_columns(name: str, entry: Mapping) -> list[str]:
             for t in range(entry["steps"]) for column in entry["columns"]]
 
 
-def read_windows(path: str | Path, inputs: Mapping[str, Mapping]) -> dict[str, np.ndarray]:
+def _read_fixture(path: str | Path, columns: list[str], rows: int) -> dict[str, np.ndarray]:
+    """Check the fixture before selecting columns or reshaping windows."""
+    index, table = read_csv(path)
+    missing = [c for c in columns if c not in table]
+    extra = sorted(table.keys() - set(columns))
+    if missing or extra:
+        raise ValueError(f"{path} is missing column(s) {missing} and has unexpected "
+                         f"column(s) {extra}.")
+    if type(rows) is not int or rows <= 0 or len(index) != rows:
+        raise ValueError(f"{path} has {len(index)} rows; its REFERENCE.json promises {rows}.")
+    return table
+
+
+def _read_expected(path: Path, columns: list[str], rows: int) -> np.ndarray:
+    table = _read_fixture(path, columns, rows)
+    return np.column_stack([table[c] for c in columns])
+
+
+def read_windows(path: str | Path, inputs: Mapping[str, Mapping],
+                 rows: Optional[int] = None) -> dict[str, np.ndarray]:
     """Policy windows stored one per row (`policy/reference/inputs.csv`) ->
     `{input: [windows, steps, n]}` float32, ready for `Policy.act_batch`."""
-    _, table = read_csv(path)
-    return {name: np.stack([table[c] for c in window_columns(name, entry)], axis=1)
+    columns = {name: window_columns(name, entry) for name, entry in inputs.items()}
+    if rows is None:
+        _, table = read_csv(path)
+    else:
+        table = _read_fixture(path, [c for group in columns.values() for c in group], rows)
+    return {name: np.column_stack([table[c] for c in columns[name]])
                     .astype(np.float32).reshape(-1, entry["steps"], len(entry["columns"]))
             for name, entry in inputs.items()}
 
@@ -692,35 +824,52 @@ def check_reference(root: str | Path = ".") -> list[ReferenceCheck]:
 
 def _check_model(model_dir: Path) -> ReferenceCheck:
     model = Model(model_dir)
-    reference = json.loads((model_dir / "reference" / "REFERENCE.json").read_text(encoding="utf-8"))
-    _, frame = read_csv(model_dir / "reference" / "example_input.csv")
-    _, expected = read_csv(model_dir / "reference" / "expected_output.csv")
-    steps = len(next(iter(expected.values())))
+    reference_dir = model_dir / "reference"
+    reference = json.loads((reference_dir / "REFERENCE.json").read_text(encoding="utf-8"))
+    tolerance = reference["tolerance"]
+    check_scales("model/reference output tolerance", tolerance["y"])
+    check_scales("model/reference hidden tolerance", {"state": tolerance["state"]})
+    steps = reference["steps"]
+    frame = _read_fixture(reference_dir / "example_input.csv",
+                          model.y_columns + model.u_columns + model.d_columns,
+                          model.history_steps + steps)
+    expected = _read_expected(reference_dir / "expected_output.csv", model.y_columns, steps)
     outputs, hidden = model.rollout(frame, steps)
 
-    error = {c: float(np.abs(outputs[:, i] - expected[c]).max())
-             for i, c in enumerate(model.y_columns)}
+    worst = max_differences(f"{MODEL_GRAPHS} outputs", expected, outputs, model.y_columns)
+    error = dict(zip(model.y_columns, map(float, worst)))
     state_error = 0.0
     if model.state_width:
-        _, expected_state = read_csv(model_dir / "reference" / "expected_state.csv")
-        target = np.stack(list(expected_state.values()), axis=1)
-        state_error = float(np.abs(hidden - target).max())
-    tolerance = reference["tolerance"]
+        names = [f"{slot['block']}[{i}]" for slot in model.spec["state"]["slots"]
+                 for i in range(slot["width"])]
+        target = _read_expected(reference_dir / "expected_state.csv", names, steps)
+        state_error = float(max_differences(f"{MODEL_GRAPHS} state", target, hidden,
+                                            state_labels(model.state_width)).max())
     return ReferenceCheck("model", error, tolerance["y"], state_error, tolerance["state"])
 
 
 def _check_policy(policy_dir: Path) -> ReferenceCheck:
-    reference = json.loads((policy_dir / "reference" / "REFERENCE.json").read_text(encoding="utf-8"))
+    reference_dir = policy_dir / "reference"
+    reference = json.loads((reference_dir / "REFERENCE.json").read_text(encoding="utf-8"))
     policy = Policy(policy_dir)
-    actions = policy.act_batch(read_windows(policy_dir / "reference" / "inputs.csv",
-                                            policy.inputs))
-    _, expected = read_csv(policy_dir / "reference" / "expected_actions.csv")
-    differences = np.stack([np.abs(actions[:, i] - expected[c])
-                            for i, c in enumerate(policy.u_columns)], axis=1)
-    error = {c: float(differences[:, i].max()) for i, c in enumerate(policy.u_columns)}
     tolerance = reference["tolerance"]
+    check_scales("policy/reference tolerance", tolerance["u"])
+    if "mpc" in policy.spec:
+        share = tolerance.get("share")
+        if type(share) not in (int, float) or not 0 < share <= 1:
+            raise ValueError(f"MPC agreement share must be in (0, 1], got {share!r}.")
+    elif "share" in tolerance:
+        raise ValueError("Only an MPC policy can specify an agreement share.")
+
+    count = reference["windows"]
+    expected = _read_expected(reference_dir / "expected_actions.csv", policy.u_columns, count)
+    windows = read_windows(reference_dir / "inputs.csv", policy.inputs, count)
+    actions = policy.act_batch(windows)
+    worst = max_differences("policy commands", expected, actions, policy.u_columns, "window")
+    error = dict(zip(policy.u_columns, map(float, worst)))
     if "share" not in tolerance:
         return ReferenceCheck("policy", error, tolerance["u"])
+    differences = np.abs(actions - expected)
     within = (differences <= np.array([tolerance["u"][c] for c in policy.u_columns])).all(1)
     return ReferenceCheck("policy", error, tolerance["u"], share=float(within.mean()),
                           required_share=tolerance["share"])

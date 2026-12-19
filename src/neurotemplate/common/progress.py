@@ -51,7 +51,7 @@ class Progress:
                 "through the optimizer, so every weight is lost and no later step can recover. "
                 "Look for a parameter or an input at an extreme (a capacity near zero, a box far "
                 "off the data) in what this run declares.")
-        if dev < self.best_dev:
+        if isfinite(dev) and dev < self.best_dev:
             self.best_dev, self.best_step = dev, step
         per_step = (perf_counter() - self.begin) / step
 

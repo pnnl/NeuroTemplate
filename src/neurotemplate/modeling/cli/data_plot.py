@@ -9,9 +9,8 @@ them plotted against wall-clock time; click a name, or step with ↑/↓.
 `--output` writes one channel to an image instead, for an agent to read.
 
 Run from an application directory, the list is grouped by the roles `data.yaml`
-assigns (Y / U / D), and every other numeric column lands in "no role": a band, a
-tariff, or a plant column the model does not read. Without a `data.yaml` it is one
-flat list.
+assigns (Y / U / D / R). Other numeric columns appear under "no role".
+Without a `data.yaml` it is one flat list.
 
 The file is read as recorded. A gap in the timestamps breaks the line rather
 than being bridged, and nothing is filled, resampled or judged.
@@ -35,7 +34,7 @@ ALL = "columns"
 
 # One line colour per group, from the library's categorical palette.
 _GROUP_COLORS = {"Y": "#2a78d6", "U": "#eb6834", "D": "#1baf7a",
-                 UNMAPPED: "#898781", ALL: "#2a78d6"}
+                 "R": "#8250ba", UNMAPPED: "#898781", ALL: "#2a78d6"}
 _NAME_CHARS = 34  # list entries longer than this are cut; the title has it whole
 
 

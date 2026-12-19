@@ -63,8 +63,7 @@ same `mlflow ui`.
    ```
 
 The controller works the same way. When you reach `7-first-controller.md`,
-its training is one call too, and a script can name the model it trains
-on instead of taking the latest:
+its training is one call too, naming the model it trains on:
 
 ```python
 from neurotemplate.control.config import ControlConfig

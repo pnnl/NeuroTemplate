@@ -31,6 +31,7 @@ best open-loop plan.
 from __future__ import annotations
 
 from datetime import datetime
+from math import isfinite
 from typing import Optional
 
 from neurotemplate.metrics.card import RESULTS_DIR, _names, _section
@@ -72,11 +73,14 @@ def _verdict_section(results, balance: Optional[ObjectiveBalance],
                      trained: Optional[ObjectiveBalance],
                      power: Optional[PowerDiagnostics],
                      sensitivity: Optional[list[CommandSensitivity]], arch: dict) -> str:
-    worst = max(results.comfort, key=lambda m: m.mean_exceedance)
-    lines = [f"- **Comfort:** {results.comfort_violation_rate * 100:.1f}% of steps outside "
-             f"the band, mean exceedance {results.comfort_mean_exceedance:.4g} over "
-             f"{len(results.comfort)} regulated channel(s); worst `{worst.name}` "
-             f"{worst.mean_exceedance:.4g}."]
+    if isfinite(results.comfort_violation_rate):
+        worst = max(results.comfort, key=lambda m: m.mean_exceedance)
+        lines = [f"- **Comfort:** {results.comfort_violation_rate * 100:.1f}% of steps outside "
+                 f"the band, mean exceedance {results.comfort_mean_exceedance:.4g} over "
+                 f"{len(results.comfort)} regulated channel(s); worst `{worst.name}` "
+                 f"{worst.mean_exceedance:.4g}."]
+    else:
+        lines = ["- **Comfort unavailable** because a command or comfort outcome was nonfinite."]
     if results.response:
         jumps = sum(r.n_jumps for r in results.response)
 
@@ -111,6 +115,13 @@ def _verdict_section(results, balance: Optional[ObjectiveBalance],
         if capped > 0:
             lines.append(f"- ⚠️ {capped * 100:.0f}% of MPC solves stopped at "
                          f"the solver's `max_iters` ({arch['max_iters']}) rather than converging.")
+    if arch.get("failed_windows"):
+        lines.append(f"- ⚠️ {arch['failed_windows']} MPC window solve(s) found no finite "
+                     "objective: no command was issued there (NaN), so those windows' "
+                     "scores are NaN from that step.")
+    if arch.get("diverged_windows"):
+        lines.append(f"- {arch['diverged_windows']} MPC window solve(s) went nonfinite and "
+                     "commanded an earlier finite plan.")
     lines.append(f"\nEvery instrument's full output is in `{RESULTS_DIR}/` beside this card.")
     return _section("Verdict", "\n".join(lines))
 
@@ -229,6 +240,9 @@ def _comfort_section(results) -> str:
     body += ["| Channel | Mean exceedance | Violation | Below | Above | Max excursion | "
              "Degree-hours |", "|---|---:|---:|---:|---:|---:|---:|"]
     for m in shown:
+        if not isfinite(m.violation_rate):
+            body.append(f"| `{m.name}` | unavailable | — | — | — | — | — |")
+            continue
         body.append(f"| `{m.name}` | {m.mean_exceedance:.4g} | {m.violation_rate * 100:.1f}% | "
                     f"{m.frac_below * 100:.1f}% | {m.frac_above * 100:.1f}% | "
                     f"{m.max_violation:.4g} | {m.degree_hours:.4g} |")
@@ -250,9 +264,11 @@ def _comfort_section(results) -> str:
     return _section("Comfort", "\n".join(body))
 
 
-def render_gap_report(plan, results, run_id: str) -> str:
+def render_gap_report(plan, run_id: str) -> str:
     """The controller beside the best open-loop plan on the same windows
-    (`control.plan`): a bar for any controller on this surrogate."""
+    (`control.plan`): a bar for any controller on this surrogate. Both rows score the
+    windows the plan retained."""
+    results = plan.policy_results
     names = [term.name for term in plan.policy.terms]
     by_name = [{term.name: term.value for term in balance.terms}
                for balance in (plan.policy, plan.plan)]
@@ -268,19 +284,35 @@ def render_gap_report(plan, results, run_id: str) -> str:
                     + [f"{scored.comfort_violation_rate * 100:.1f}%",
                        f"{scored.comfort_mean_exceedance:.4g}"]
                     + [f"{weighted[w]:.4g}" for w in cost])
-    converged = ("every window stopped on patience" if plan.converged else
-                 f"**some windows were still improving at the solver's `max_iters` "
-                 f"({plan.steps})**, so the bar and the gap are understated")
+    kept = len(plan.out["source_idx"])
+    notes = [f"Both rows score the same {kept} of {plan.windows} windows."]
+    if plan.controller_failed:
+        notes.append(f"The controller issued nonfinite commands or scored a nonfinite "
+                     f"objective in {plan.controller_failed} window(s), excluded from both rows.")
+    if plan.failed:
+        notes.append(f"**{plan.failed} window(s) scored no finite objective from any start** "
+                     "and are left out of both rows.")
+    if plan.failed_starts:
+        notes.append(f"{plan.failed_starts} of {plan.starts * plan.windows} starts never "
+                     "scored finitely.")
+    notes.append("Every winning plan stopped on patience." if not plan.capped else
+                 f"**{plan.capped} winning plan(s) stopped at the solver's `max_iters` "
+                 f"({plan.max_iters}) before patience**, so the bar may be understated.")
+    if plan.diverged:
+        notes.append(f"{plan.diverged} winning plan(s) went nonfinite and kept an earlier "
+                     "finite plan.")
     body = [
         f"The best plan is a free command per step through the same surrogate, bounds "
         f"and objective, knowing every step ahead ({plan.time_s:.0f} s, {plan.starts} "
-        f"start(s); {converged}). What it cannot do either, the surrogate does not make "
-        "pay.\n",
+        f"start(s), {plan.steps} Adam steps). What it cannot do either, the surrogate does "
+        "not make pay.\n",
+        "- " + "\n- ".join(notes) + "\n",
         "| " + " | ".join(head) + " |",
         "|" + "|".join(["---"] + ["---:"] * (len(head) - 1)) + "|",
     ] + ["| " + " | ".join(row) + " |" for row in rows]
-    return (f"# Controller gap: {run_id}\n\nThe best plan on the surrogate scores "
-            f"{plan.gap * 100:.0f}% below the controller.\n\n" + "\n".join(body) + "\n")
+    summary = (f"The best plan on the surrogate scores {plan.gap * 100:.0f}% below the controller."
+               if plan.policy.total else "Percentage gap unavailable because the controller objective is zero.")
+    return f"# Controller gap: {run_id}\n\n{summary}\n\n" + "\n".join(body) + "\n"
 
 
 # ── Actuation ─────────────────────────────────────────────────────
@@ -290,15 +322,16 @@ def _actuation_section(results) -> str:
     """Per-command effort and time at a bound, without a verdict: read it
     with the band jumps, which tell "parked because nothing was asked" from
     "did not answer"."""
-    body = [f"\"At a bound\" is within {SATURATION_TOL:.0%} of the range of a limit. "
+    body = [f"\"At a bound\" is within {SATURATION_TOL:.0%} of the range of the limit in "
+            "force at that step; \"forced\" is a step whose limits meet. "
             "Time there is a fact, not a fault.\n"]
     acts = results.actuation
     if len(acts) <= MAX_ROWS:
-        body += ["| Command | Bounds | Mean | Mean \\|Δu\\| | At lower | At upper |",
-                 "|---|---|---:|---:|---:|---:|"]
+        body += ["| Command | Bounds | Mean | Mean \\|Δu\\| | At lower | At upper | Forced |",
+                 "|---|---|---:|---:|---:|---:|---:|"]
         body += [f"| `{a.name}` | [{a.u_min:.4g}, {a.u_max:.4g}] | {a.mean_value:.4g} | "
                  f"{_or_na(a.mean_abs_du)} | {a.frac_at_min * 100:.0f}% | "
-                 f"{a.frac_at_max * 100:.0f}% |" for a in acts]
+                 f"{a.frac_at_max * 100:.0f}% | {a.frac_forced * 100:.0f}% |" for a in acts]
     else:
         parked = [f"{a.name} {a.frac_saturated * 100:.0f}%" for a in acts
                   if a.frac_saturated > 0.5]
@@ -311,6 +344,10 @@ def _actuation_section(results) -> str:
                     + (_names(parked, quote=False) if parked else "none"))
         body.append(f"- Moving less than {SATURATION_TOL:.0%} of their range per step: "
                     + (_names(idle) if idle else "none"))
+    beyond = [f"{a.name} {a.frac_beyond_data * 100:.1f}%" for a in acts if a.frac_beyond_data]
+    if beyond:
+        body.append("- Commanded outside the training record's range: "
+                    + _names(beyond, quote=False))
     return _section("Actuation", "\n".join(body))
 
 

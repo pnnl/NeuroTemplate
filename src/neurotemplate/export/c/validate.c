@@ -145,12 +145,12 @@ static void check_model(void)
         nt_model_step(&state, u_now, d_now);
         for (int i = 0; i < NT_MODEL_NY; i++) {
             double e = fabs((double)state.outputs[i] - cell(&expected, k, out_col[i]));
-            if (e > error[i]) error[i] = e;
+            if (isnan(e) || e > error[i]) error[i] = e;   /* a NaN is kept, and fails */
         }
 #if NT_MODEL_STATE > 0
         for (int i = 0; i < NT_MODEL_STATE; i++) {
             double e = fabs((double)state.hidden[i] - cell(&expected_state, k, i));
-            if (e > state_error) state_error = e;
+            if (isnan(e) || e > state_error) state_error = e;
         }
 #endif
     }
@@ -158,11 +158,11 @@ static void check_model(void)
     for (int i = 0; i < NT_MODEL_NY; i++) {
         printf("  model: %s: max |difference| %.2e (tolerance %.0e)\n",
                NT_MODEL_Y_COLUMNS[i], error[i], NT_MODEL_Y_TOLERANCE[i]);
-        if (error[i] > NT_MODEL_Y_TOLERANCE[i]) ok = 0;
+        if (!(error[i] <= NT_MODEL_Y_TOLERANCE[i])) ok = 0;
     }
     printf("  model: hidden state max |difference| %.2e (tolerance %.0e)\n",
            state_error, NT_MODEL_STATE_TOLERANCE);
-    if (state_error > NT_MODEL_STATE_TOLERANCE) {
+    if (!(state_error <= NT_MODEL_STATE_TOLERANCE)) {
         ok = 0;
         printf("  the hidden state disagrees: warm-up or step is wrong, not just the output layer\n");
     }
@@ -206,26 +206,32 @@ static void check_policy(void)
         for (int t = 0; t < NT_POLICY_R_STEPS; t++)
             for (int i = 0; i < NT_POLICY_R_N; i++) r[t][i] = (float)cell(&input, w, c++);
 #endif
-        nt_policy_act(y,
+        int status = nt_policy_act(y,
 #if NT_POLICY_HAS_U_HISTORY
-                      u_history,
+                                   u_history,
 #endif
 #if NT_POLICY_HAS_D
-                      d,
+                                   d,
 #endif
 #if NT_POLICY_HAS_R
-                      r,
+                                   r,
 #endif
-                      u);
+                                   u);
+        if (status) {
+            fprintf(stderr, "policy: window %d, invalid command %s\n",
+                    w, NT_POLICY_U_COLUMNS[status - 1]);
+            ok = 0;
+            continue;
+        }
         for (int i = 0; i < NT_POLICY_NU; i++) {
             double e = fabs((double)u[i] - cell(&expected, w, i));
-            if (e > error[i]) error[i] = e;
+            if (isnan(e) || e > error[i]) error[i] = e;   /* a NaN is kept, and fails */
         }
     }
     for (int i = 0; i < NT_POLICY_NU; i++) {
         printf("  policy: %s: max |difference| %.2e (tolerance %.0e)\n",
                NT_POLICY_U_COLUMNS[i], error[i], NT_POLICY_U_TOLERANCE[i]);
-        if (error[i] > NT_POLICY_U_TOLERANCE[i]) ok = 0;
+        if (!(error[i] <= NT_POLICY_U_TOLERANCE[i])) ok = 0;
     }
     check("policy matches policy/reference/", ok);
 }

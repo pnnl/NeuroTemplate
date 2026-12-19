@@ -1,7 +1,7 @@
 """
 Lift a model's hidden rollout state into explicit tensors.
 
-`RCBlock` keeps its mass temperature and `GRUBlock` its hidden state as plain
+`RCZone` keeps its node temperatures and `GRUBlock` its hidden state as plain
 attributes that `forward` mutates. A trace that does not lift them bakes
 whatever value happened to be there into the graph as a constant, and the
 exported step then ignores the state it is handed — a silent error, measured

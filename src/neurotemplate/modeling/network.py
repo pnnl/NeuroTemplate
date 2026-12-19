@@ -55,7 +55,8 @@ this filter and held inside boxes from the coarse error bars.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+import warnings
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 import torch
@@ -66,6 +67,16 @@ DTYPE = torch.float64
 #: in σ: far below any sensor, and enough that the filter's Riccati solve
 #: never divides by zero when the fit drives the sensor noise to nothing.
 SENSOR_FLOOR = 1e-10
+
+
+def supports_float64(device: torch.device) -> bool:
+    """Whether `device` holds float64 tensors, which the filter needs (Apple's
+    MPS does not)."""
+    try:
+        torch.zeros(1, dtype=DTYPE, device=device)
+    except TypeError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -85,16 +96,35 @@ class Network:
 
     def __post_init__(self):
         known = set(self.nodes) | {AMBIENT}
-        problems = [f"edge {e} names an unknown node" for e in self.edges
-                    if not set(e) <= known or e[0] == e[1]]
+        problems = [] if self.nodes else ["it has no nodes"]
+        problems += [f"node {n!r} is listed twice" for n in _repeated(self.nodes)]
+        if AMBIENT in self.nodes:
+            problems.append(f"node {AMBIENT!r} is reserved for the outdoor temperature")
+        problems += [f"edge '{a}-{b}' names an unknown node" for a, b in self.edges
+                     if not {a, b} <= known or a == b]
+        problems += [f"edge '{a}-{b}' is listed twice (links are undirected)"
+                     for a, b in _repeated([tuple(sorted(e)) for e in self.edges])]
         problems += [f"input {c!r} enters unknown node {n!r}" for c, n in self.inputs
                      if n not in self.nodes]
-        if not any(AMBIENT in e for e in self.edges):
-            problems.append("no edge reaches ambient, so the network has no path to it")
+        problems += [f"parameter {k!r} is named twice (rename the node or column behind it)"
+                     for k in _repeated(self.parameter_names())]
+        grounded = _reachable(AMBIENT, self.edges)
+        unreached = [n for n in self.nodes if n not in grounded]
+        if unreached:
+            problems.append(f"node(s) {unreached} have no path to {AMBIENT}, so their "
+                            "steady state is undefined")
         problems += [f"pinned {k!r} is not a parameter" for k in self.pinned
                      if k not in self.parameter_names()]
+        problems += [f"pinned {k!r} must be a finite positive number; got {v!r}"
+                     for k, v in self.pinned.items() if not 0 < v < math.inf]
         if problems:
-            raise ValueError(f"network {self.name or self.nodes}: " + "; ".join(problems))
+            raise ValueError(f"network {(self.name or self.nodes)!r}: " + "; ".join(problems))
+        seen = _reachable(self.zone, [e for e in self.edges if AMBIENT not in e])
+        unseen = [n for n in self.nodes if n not in seen]
+        if unseen:
+            warnings.warn(f"network {(self.name or self.nodes)!r}: node(s) {unseen} reach the "
+                          f"zone {self.zone!r} only through {AMBIENT}, which is fixed, so "
+                          "the sensor never sees them.", stacklevel=3)
 
     @property
     def zone(self) -> str:
@@ -110,6 +140,29 @@ class Network:
 
     def free_names(self) -> list[str]:
         return [k for k in self.parameter_names() if k not in self.pinned]
+
+
+def _repeated(items) -> list:
+    """The items that occur more than once, each once, in first-seen order."""
+    seen, repeated = set(), []
+    for item in items:
+        if item in seen and item not in repeated:
+            repeated.append(item)
+        seen.add(item)
+    return repeated
+
+
+def _reachable(start: str, edges) -> set[str]:
+    """Every node joined to `start` through `edges`, `start` included."""
+    reached, frontier = {start}, [start]
+    while frontier:
+        node = frontier.pop()
+        for a, b in edges:
+            for here, there in ((a, b), (b, a)):
+                if here == node and there not in reached:
+                    reached.add(there)
+                    frontier.append(there)
+    return reached
 
 
 @dataclass
@@ -363,11 +416,19 @@ class Fit:
     taus_se_h: list[float]
     #: One-step innovations per series, for the whiteness check.
     innovations: list[torch.Tensor]
+    #: The optimizer reached a tolerance before hitting a cap.
     converged: bool
     #: Hours of record the fit saw, summed over its series.
     record_h: float
     #: The sampling step the fit saw, in hours.
     step_h: float = 0.0
+    #: Why the optimizer stopped: one of `LOCAL_STOPS`, or "iteration cap" or
+    #: "evaluation cap" when it ran out first.
+    termination: str = "gradient tolerance"
+    n_iter: int = 0
+    #: The largest gradient component of −log L at the end, in the optimizer's
+    #: coordinates (what its gradient tolerance tests).
+    grad_norm: float = math.nan
 
     @property
     def bic(self) -> float:
@@ -375,13 +436,24 @@ class Fit:
 
     @property
     def unplaced_modes(self) -> list[float]:
-        """The time constants the data does not place: an infinite error bar,
-        slower than the record is long, or faster than a tenth of a step, which
-        no record at this sampling can measure. A node that slow is decoupled
-        from ambient over this record; one that fast is a capacitance gone to
-        zero, which training cannot step through."""
-        return [t for t, se in zip(self.taus_h, self.taus_se_h)
-                if math.isinf(se) or t > self.record_h or t < self.step_h / 10]
+        """The time constants the data does not place (see `mode_violations`)."""
+        return [t for t, _, _ in self.mode_violations()]
+
+    def mode_violations(self) -> list[tuple[float, float, list[str]]]:
+        """`(tau, se, rules)` for each time constant the data does not place:
+        an infinite error bar, slower than the record is long, or faster than
+        a tenth of a step, which no record at this sampling can measure. A
+        node that slow is decoupled from ambient over this record; one that
+        fast is a capacitance gone to zero, which training cannot step through."""
+        out = []
+        for t, se in zip(self.taus_h, self.taus_se_h):
+            rules = [rule for rule, broken in (
+                ("infinite standard error", math.isinf(se)),
+                ("slower than the record", t > self.record_h),
+                ("faster than a tenth of a step", t < self.step_h / 10)) if broken]
+            if rules:
+                out.append((t, se, rules))
+        return out
 
 
 def default_start(network: Network) -> dict[str, float]:
@@ -404,7 +476,7 @@ def default_start(network: Network) -> dict[str, float]:
 
 
 class FitFailed(ValueError):
-    """The likelihood or its curvature went non-finite: no fit to report."""
+    """A non-finite start, likelihood, gradient or curvature prevented a fit."""
 
 
 #: The optimizer sees each log-parameter through `LOG_LIMIT · tanh(θ / LOG_LIMIT)`,
@@ -412,6 +484,9 @@ class FitFailed(ValueError):
 #: way) where the matrix exponential overflows. Near any sensible value the
 #: map is the identity.
 LOG_LIMIT = 25.0
+TOLERANCE_GRAD = 1e-6
+#: The optimizer's own stops, short of its caps.
+LOCAL_STOPS = ("gradient tolerance", "small change")
 
 
 def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] = None,
@@ -425,7 +500,10 @@ def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] 
     """
     values = default_start(network)
     values.update({k: v for k, v in (start or {}).items() if k in values})
-    k = len(network.free_names())
+    free = network.free_names()
+    if any(not math.isfinite(values[name]) for name in free):
+        raise FitFailed(f"{network.name}: non-finite starting value")
+    k = len(free)
     hidden = torch.zeros(hidden_count(network) * len(data), dtype=DTYPE)
     raw = torch.cat([LOG_LIMIT * torch.atanh(pack(network, values) / LOG_LIMIT), hidden])
     raw.requires_grad_(True)
@@ -433,12 +511,13 @@ def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] 
     def squash(t):
         return torch.cat([LOG_LIMIT * torch.tanh(t[:k] / LOG_LIMIT), t[k:]])
 
-    optimizer = torch.optim.LBFGS([raw], lr=1, max_iter=max_iter, tolerance_grad=1e-6,
-                                  tolerance_change=1e-9, history_size=20,
-                                  line_search_fn="strong_wolfe")
+    max_eval = max_iter * 5 // 4
+    optimizer = torch.optim.LBFGS([raw], lr=1, max_iter=max_iter, max_eval=max_eval,
+                                  tolerance_grad=TOLERANCE_GRAD, tolerance_change=1e-9,
+                                  history_size=20, line_search_fn="strong_wolfe")
 
     def closure():
-        optimizer.zero_grad()
+        optimizer.zero_grad(set_to_none=True)
         # A trial step into a degenerate network — a node so decoupled that
         # A_c is singular to working precision, and the Lyapunov solve with
         # it — is reported as far worse than anything seen, so the line
@@ -453,20 +532,37 @@ def fit(network: Network, data: list[Series], start: Optional[dict[str, float]] 
         # A finite loss can still carry a NaN gradient (an eigen-decomposition
         # at a repeated root); one NaN step would leave every parameter NaN.
         if not torch.isfinite(raw.grad).all():
-            optimizer.zero_grad()
+            optimizer.zero_grad(set_to_none=True)
             return torch.tensor(1e12, dtype=DTYPE)
         return loss
 
     optimizer.step(closure)
-    converged = optimizer.state[raw]["n_iter"] < max_iter
+    state = optimizer.state[raw]
+    closure()  # the end point's gradient, for the record
+    # Rejected trial steps leave no gradient. At the endpoint this is a failed fit.
+    if raw.grad is None:
+        raise FitFailed(f"{network.name}: non-finite likelihood or gradient at the fit")
+    grad_norm = float(raw.grad.abs().max())
+    if state["n_iter"] >= max_iter:
+        termination = "iteration cap"
+    elif state["func_evals"] >= max_eval:
+        termination = "evaluation cap"
+    elif grad_norm <= TOLERANCE_GRAD:
+        termination = "gradient tolerance"
+    else:
+        termination = "small change"
     theta = squash(raw).detach()
     if not torch.isfinite(theta).all():
         raise FitFailed(f"{network.name}: the fit ran into non-finite values")
     try:
-        return summarize(network, theta, data, converged)
+        result = summarize(network, theta, data, termination in LOCAL_STOPS)
     except torch.linalg.LinAlgError:
         raise FitFailed(f"{network.name}: the likelihood's curvature is not finite "
                         "at the fit") from None
+    if not math.isfinite(result.log_likelihood):
+        raise FitFailed(f"{network.name}: non-finite likelihood at the fit")
+    return replace(result, termination=termination, n_iter=int(state["n_iter"]),
+                   grad_norm=grad_norm)
 
 
 #: A log-parameter within this of `LOG_LIMIT` has run off to zero or infinity
@@ -653,12 +749,15 @@ def parse_declaration(decl: dict, name: str = "") -> tuple[Network, dict[str, tu
     def take(param, value, what):
         pair = value if isinstance(value, (list, tuple)) else [value, value]
         if (len(pair) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float))
-                                  for v in pair) or not 0 < pair[0] <= pair[1]):
-            problems.append(f"{what} must be a positive number or [low, high]; got {value!r}")
+                                  for v in pair) or not 0 < pair[0] <= pair[1] < math.inf):
+            problems.append(f"{what} must be a finite positive number or [low, high]; "
+                            f"got {value!r}")
         else:
             boxes[param] = (float(pair[0]), float(pair[1]))
 
     nodes = tuple(decl["nodes"])
+    if "sensor" in nodes:
+        problems.append("node 'sensor' is reserved: `noise.sensor` is the sensor's noise")
     for node, value in decl["nodes"].items():
         take(f"C_{node}", value, f"node {node!r}")
     edges = []
@@ -680,8 +779,9 @@ def parse_declaration(decl: dict, name: str = "") -> tuple[Network, dict[str, tu
     noise = {}
     for key in (*nodes, "sensor"):
         value = decl["noise"].get(key)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-            problems.append(f"noise {key!r} must be a positive number; got {value!r}")
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not 0 < value < math.inf):
+            problems.append(f"noise {key!r} must be a finite positive number; got {value!r}")
         else:
             noise["sigma_y" if key == "sensor" else f"sigma_{key}"] = float(value)
     extra = sorted(set(decl["noise"]) - {*nodes, "sensor"})

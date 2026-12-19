@@ -1,4 +1,5 @@
-# A 4-step run that exercises the whole control pipeline: nt control train --config control_configs/debug.yaml
+# A 4-step run that exercises the whole control pipeline:
+#   nt control train --config debug --set sysid_run_id=<model run id>
 # Copy the objective from your real config.
 losses:
   comfort_lower: {column: "Band Low", target: "Zone 1 Temp", map: relu, norm: 1}

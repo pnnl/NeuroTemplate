@@ -25,7 +25,7 @@ def _data(s, zone, low=24.0, high=25.0, u=None):
     yn = torch.zeros(b, W, len(nm["Y"]))
     yn[:, hmax:, nm["Y"].index(ZONE)] = torch.as_tensor(zone, dtype=torch.float32)
     R = torch.empty(b, W, 2)
-    R[..., 0], R[..., 1] = high, low                          # sorted: High, Low
+    R[..., 0], R[..., 1] = low, high                          # declared R order
     U = torch.zeros(b, W - 1, len(nm["U"])) if u is None else u
     return {"yn": yn, "U": U, "D": torch.zeros(b, W, len(nm["D"])), "R": R}
 
@@ -97,3 +97,10 @@ def test_an_all_zero_window_does_not_poison_the_gradient():
     window_power_mean(h, 2.0).mean().backward()
     assert torch.isfinite(h.grad).all()
     assert h.grad[1, 1] > 0
+
+
+def test_the_control_docs_worked_rms_example():
+    # CONTROL.md: steps 3 and 4 below the band, norm 2 -> sqrt(12.5); norm 1 -> 3.5.
+    h = torch.tensor([[[3.0], [4.0]]])
+    assert float(window_power_mean(h, 2.0)) == pytest.approx(12.5 ** 0.5)
+    assert float(window_power_mean(h, 1.0)) == pytest.approx(3.5)

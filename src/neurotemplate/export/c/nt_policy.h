@@ -15,18 +15,20 @@
 
 #include "policy/policy.h"
 
-/* The command for one step, into `u` (NT_POLICY_U_COLUMNS order). */
-void nt_policy_act(const float y[NT_POLICY_Y_STEPS][NT_POLICY_Y_N],
+/* Returns 0 and writes all commands to u on success. On crossed bounds or
+ * any nonfinite command, leaves u untouched and returns the first invalid
+ * command's index plus one. Check the return value before using u. */
+int nt_policy_act(const float y[NT_POLICY_Y_STEPS][NT_POLICY_Y_N],
 #if NT_POLICY_HAS_U_HISTORY
-                   const float u_history[NT_POLICY_U_HISTORY_STEPS][NT_POLICY_U_HISTORY_N],
+                  const float u_history[NT_POLICY_U_HISTORY_STEPS][NT_POLICY_U_HISTORY_N],
 #endif
 #if NT_POLICY_HAS_D
-                   const float d[NT_POLICY_D_STEPS][NT_POLICY_D_N],
+                  const float d[NT_POLICY_D_STEPS][NT_POLICY_D_N],
 #endif
 #if NT_POLICY_HAS_R
-                   const float r[NT_POLICY_R_STEPS][NT_POLICY_R_N],
+                  const float r[NT_POLICY_R_STEPS][NT_POLICY_R_N],
 #endif
-                   float u[NT_POLICY_NU]);
+                  float u[NT_POLICY_NU]);
 
 /* Which export this graph came from; policy/policy.json says the same. */
 extern const char *const nt_policy_export_id;

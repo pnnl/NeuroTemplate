@@ -44,7 +44,7 @@ What a block owns
          other blocks' Y channels this block reads *as of this step*: the
          block runs after them, and each such column's rows mean what a U's
          do, row j held over the step from j to j + 1, the last row the
-         producer's fresh output. See `dynamics.BlockStack`.
+         producer's fresh output. See `dynamics.Blocks`.
   predicts
          whether this block's output is a change on the last row (`increment`) or
          the `value` itself. Absent means the run's `cfg.predicts`. A meter
@@ -186,7 +186,7 @@ class Block:
 
         `reads` is an ordinary input that sees the row before; a `driven_by`
         column is the same entry read one row later, its last row what its
-        producer wrote this step (see `dynamics.BlockStack`). An `rc_network`
+        producer wrote this step (see `dynamics.Blocks`). An `rc_network`
         takes `driven_by` columns only: its network says where each goes.
         """
         return tuple(self.y_idx) + tuple(sorted(self.reads))
@@ -415,10 +415,30 @@ def declaration(block: Block, family: str, fit: str) -> dict:
         raise ValueError(f"{where}: {decl} not found. Run `{fit}` first; if it ran and "
                          "skipped this block, its data cannot place one, so give the "
                          "block another `model`.")
+    return read_json(path, where)
+
+
+def read_json(path: Path, where: str) -> dict:
+    """A declaration file, refusing invalid JSON and any key it lists twice
+    (JSON would keep only the last, silently: an edge, say)."""
     try:
-        return json.loads(path.read_text())
+        return json.loads(Path(path).read_text(), object_pairs_hook=_unique_keys)
     except json.JSONDecodeError as e:
-        raise ValueError(f"{where}: {decl} is not valid JSON: {e}") from None
+        raise ValueError(f"{where}: {path} is not valid JSON: {e}") from None
+    except _RepeatedKeys as e:
+        raise ValueError(f"{where}: {path} lists {e} twice; JSON keeps only the last") from None
+
+
+class _RepeatedKeys(ValueError):
+    pass
+
+
+def _unique_keys(pairs: list) -> dict:
+    keys = [k for k, _ in pairs]
+    repeated = sorted({k for k in keys if keys.count(k) > 1})
+    if repeated:
+        raise _RepeatedKeys(repeated)
+    return dict(pairs)
 
 
 def zone_scale(block: Block) -> tuple[Optional[dict[str, float]], list[str]]:

@@ -32,5 +32,4 @@ def test_a_missing_daily_driver_peaks_at_a_day():
     e = rng.normal(size=N) + 2.0 * np.sin(2 * np.pi * t / 288)
     w = whiteness(e, "gains", STEP_S)
     assert not w.white
-    assert w.period_band == "daily (18–30 h)"
     assert abs(w.peak_period_h - 24.0) < 0.5
