@@ -9,10 +9,9 @@ the model and the controller.
       Y: [...]                   # what the model predicts
       U: [...]                   # what a controller writes
       D: [...]                   # what is known without the plant
+      R: [...]                   # controller references such as bands and tariffs
 
-A column no role claims is allowed: it is how a band or a tariff sits in the record.
-The model never reads it, a controller's objective or window may name it, and each run
-lists what it leaves unread.
+Only Y, U and D enter the model. Unassigned columns are ignored.
 
 Relative paths are read from the directory the file is in.
 """
@@ -28,7 +27,8 @@ import yaml
 
 from neurotemplate.common.config import ConfigError
 
-ROLES = ("Y", "U", "D")
+MODEL_ROLES = ("Y", "U", "D")
+ROLES = (*MODEL_ROLES, "R")
 SPLITS = ("train", "dev", "test")
 #: What the CSV loader adds to every record: elapsed seconds, `t` in every window.
 TIME_COLUMN = "sec_elapsed"
@@ -72,11 +72,24 @@ def load_data_file(path: Union[str, Path]) -> DataFile:
         raise ConfigError(f"{source}: it holds {list(SPLITS)} and `columns`; unknown keys "
                           f"{unknown}, missing {missing}.")
     columns = raw.get("columns") or {}
+    if not isinstance(columns, dict):
+        raise ConfigError(f"{source}: columns must map roles to lists of column names.")
+    for role, names in columns.items():
+        if names is None and role in MODEL_ROLES:
+            columns[role] = []
+            continue
+        if not isinstance(names, list) or not all(isinstance(c, str) and c for c in names):
+            raise ConfigError(f"{source}: columns.{role} must be a list of column names.")
     stray = sorted(set(columns) - set(ROLES))
     if stray:
         raise ConfigError(f"{source}: `columns` holds the roles {list(ROLES)}; it also has {stray}.")
+    references = columns.get("R", [])
+    reserved = {TIME_COLUMN, "power"} | {c for role in MODEL_ROLES for c in columns.get(role, [])}
+    conflicts = sorted(c for c in set(references) if c in reserved or references.count(c) > 1)
+    if conflicts:
+        raise ConfigError(f"{source}: columns.R has duplicate, reserved or model columns: {conflicts}")
     return DataFile(source, *(_paths(name, raw[name], source.parent, source) for name in SPLITS),
-                    {role: list(columns.get(role) or []) for role in ROLES})
+                    {role: columns.get(role, []) for role in ROLES})
 
 
 def _no_roles_yet(data_file: DataFile, columns: list[str]) -> str:
@@ -93,12 +106,13 @@ def _no_roles_yet(data_file: DataFile, columns: list[str]) -> str:
         "  Y: what the model predicts",
         "  U: what a controller writes",
         "  D: what is known without the plant, from a schedule or a forecast",
+        "  R: controller references such as comfort limits and tariffs",
         "A column you leave out is simply not read.",
     ])
 
 
 def nm_mapping(data_file: DataFile, record_columns: list[str]) -> dict[str, list[str]]:
-    """`{"Y", "U", "D", "t"}` from `data_file`, every name checked against the record's
+    """`{"Y", "U", "D", "R", "t"}` from `data_file`, every name checked against the record's
     columns and every problem listed at once. With no roles assigned at all this is the
     first thing a project hits, so it stops and lists the columns to sort."""
     available = [c for c in record_columns if c != TIME_COLUMN]
@@ -150,5 +164,5 @@ def check_roles(path: Union[str, Path]) -> None:
 
 def unclaimed(nm: dict[str, list[str]], record_columns: list[str]) -> list[str]:
     """The record's columns no role claims, in file order."""
-    claimed = {c for role in ROLES for c in nm[role]} | {TIME_COLUMN}
+    claimed = {c for role in ROLES for c in nm.get(role, [])} | {TIME_COLUMN}
     return [c for c in record_columns if c not in claimed]

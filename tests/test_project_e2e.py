@@ -46,7 +46,7 @@ def _assign(columns: dict) -> None:
 
 
 def _add_band() -> None:
-    """7-first-controller.md, step 1: the band in every split, in no role."""
+    """7-first-controller.md, step 1: the band in every split, declared as R."""
     for split in ("train", "dev", "test"):
         df = pd.read_csv(f"data/{split}.csv")
         df["Band Low"], df["Band High"] = 21.0, 24.0
@@ -110,18 +110,31 @@ def test_the_guides_run_as_written_from_a_first_model_to_an_export(practice_proj
 
     # A finished model run is in the store, but a control run names its own.
     _refuses_without_a_run_id(["control", "train", "--config", "custom", *QUICK])
-    nt(["control", "train", "--config", "custom", "--set", f"sysid_run_id={model_run}", *QUICK])
+    train = ["control", "train", "--config", "custom", "--set", f"sysid_run_id={model_run}", *QUICK]
+    # Even an existing CSV column is unavailable until explicitly assigned.
+    with pytest.raises(ValueError, match=r"Band Low.*columns\.R"):
+        nt(train)
+    # Moving a frozen input to R in the current YAML cannot make it a reference.
+    _assign({"Y": [ZONE], "U": [HEAT], "D": [OUTDOOR], "R": [SOLAR, "Band Low", "Band High"]})
+    with pytest.raises(ValueError, match=r"columns\.R overlaps the frozen model"):
+        nt(train)
+    _assign({"Y": [ZONE], "U": [HEAT], "D": [OUTDOOR, SOLAR], "R": ["Band Low", "Band High"]})
+    nt(train)
 
+    # Export uses the saved policy mapping, even after editing the project's R list.
+    _assign({"Y": [ZONE], "U": [HEAT], "D": [OUTDOOR, SOLAR], "R": ["Band High", "Band Low"]})
     # 8-export.md.
     nt(["export", "policy", "--run_id", _latest_run(), "--out", "delivery"])
     inputs = json.loads((practice_project / "delivery/policy/policy.json").read_text())["inputs"]
     assert inputs["y"]["columns"] == [ZONE]
+    assert inputs["r"]["columns"] == ["Band Low", "Band High"]
 
 
 def test_a_project_runs_on_column_roles_alone_and_a_controller_on_an_objective(
         practice_project):
     _add_band()
-    _assign({"Y": [ZONE, POWER], "U": [COOL_SP, HEAT_SP], "D": [OUTDOOR, SOLAR]})
+    _assign({"Y": [ZONE, POWER], "U": [COOL_SP, HEAT_SP], "D": [OUTDOOR, SOLAR],
+             "R": ["Band Low", "Band High"]})
     nt(["model", "train", *QUICK])
 
     objective = {
@@ -136,7 +149,7 @@ def test_a_project_runs_on_column_roles_alone_and_a_controller_on_an_objective(
 
 def test_a_named_older_model_run_in_another_experiment_is_the_plant(practice_project):
     _add_band()
-    _assign({"Y": [ZONE], "U": [HEAT], "D": [OUTDOOR, SOLAR]})
+    _assign({"Y": [ZONE], "U": [HEAT], "D": [OUTDOOR, SOLAR], "R": ["Band Low", "Band High"]})
     nt(["model", "train", "--set", "exp=Older", *QUICK])
     older = _latest_run()
     nt(["model", "train", *QUICK])

@@ -22,12 +22,11 @@ optional), then the `map`, then the `norm` — the power mean
   - Everything is in physical units, so a gain is per physical unit of the
     operand; `power` is Watts.
   - A `weight` is data — a reference or disturbance column, in its physical
-    units. A tariff is not a kind of reference; it is the `weight` of a power
-    term.
+    units. For example, a tariff declared in R can weight a power term.
 
 Every name resolves to one role, in this order: the reserved `power` (the
 `power_metric` hook's output), a Y, U or D column of the surrogate, and
-otherwise a column of the record no role claims, a reference. The reference columns
+a reference declared in data.yaml under columns.R. The reference columns
 are the control-side `R` key: windowed beside Y/U/D, read by the policy if its window
 lists them, never by the surrogate. The objective, the window and `control_bounds` may
 each name one.
@@ -51,6 +50,7 @@ from typing import Optional
 
 import torch
 
+from neurotemplate.common.data_file import ROLES
 from neurotemplate.common.data_utils import NormStats, parse_column_unit
 
 from neurotemplate._typing import beartype
@@ -100,7 +100,7 @@ class Objective:
     """The `losses` table resolved against the surrogate's columns."""
     terms: list[LossTerm]
     roles: dict[str, str]      # every named column -> "Y" | "U" | "D" | "R" | POWER
-    r_columns: list[str]       # sorted, so YAML order never moves a policy input
+    r_columns: list[str]       # used references in declaration order
     bound_to: dict[str, str]   # reference column -> the Y column whose stats it takes
     bands: list[Band]          # in nm_mapping["Y"] order
 
@@ -175,10 +175,11 @@ def parse_losses(losses: dict, gains: dict) -> list[LossTerm]:
 def _role(name: str, nm_mapping: dict[str, list[str]]) -> str:
     if name == POWER:
         return POWER
-    for role in ("Y", "U", "D"):
-        if name in nm_mapping[role]:
+    for role in ROLES:
+        if name in nm_mapping.get(role, []):
             return role
-    return "R"
+    raise ValueError(f"Unknown control column {name!r}. Check its spelling or declare "
+                     "a reference under columns.R in data.yaml.")
 
 
 def _bands(terms: list[LossTerm], nm_mapping: dict[str, list[str]]) -> list[Band]:
@@ -216,7 +217,7 @@ def resolve_objective(cfg, nm_mapping: dict[str, list[str]]) -> Objective:
                 roles[name] = _role(name, nm_mapping)
     for name in (*cfg.policy_window, *bound_columns(cfg.control_bounds)):
         roles.setdefault(name, _role(name, nm_mapping))
-    r_columns = sorted(name for name, role in roles.items() if role == "R")
+    r_columns = [name for name in nm_mapping.get("R", []) if roles.get(name) == "R"]
 
     targets_of: dict[str, list[str]] = {}
     for term in terms:

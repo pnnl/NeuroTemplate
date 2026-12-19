@@ -215,7 +215,7 @@ def test_every_path_refuses_data_on_another_timestep(tmp_path, monkeypatch):
         nm = make_nm_mapping()
         path.write_text(yaml.safe_dump({
             "train": str(train), "dev": str(dev), "test": str(test),
-            "columns": {role: nm[role] for role in ("Y", "U", "D")}}, allow_unicode=True),
+            "columns": {role: nm[role] for role in ("Y", "U", "D", "R")}}, allow_unicode=True),
             encoding="utf-8")
         return str(path)
 

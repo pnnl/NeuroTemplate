@@ -25,7 +25,7 @@ def _data(s, zone, low=24.0, high=25.0, u=None):
     yn = torch.zeros(b, W, len(nm["Y"]))
     yn[:, hmax:, nm["Y"].index(ZONE)] = torch.as_tensor(zone, dtype=torch.float32)
     R = torch.empty(b, W, 2)
-    R[..., 0], R[..., 1] = high, low                          # sorted: High, Low
+    R[..., 0], R[..., 1] = low, high                          # declared R order
     U = torch.zeros(b, W - 1, len(nm["U"])) if u is None else u
     return {"yn": yn, "U": U, "D": torch.zeros(b, W, len(nm["D"])), "R": R}
 

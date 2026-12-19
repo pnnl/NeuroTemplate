@@ -8,10 +8,11 @@ from neurotemplate.modeling.cli.data_plot import UNMAPPED, break_at_gaps, group_
 
 def test_channels_group_by_role_and_the_rest_are_unmapped():
     mapping = {"Y": ["Zone [°C]"], "U": ["Setpoint [°C]"], "D": ["Not In File"],
-               "t": ["sec_elapsed"]}
-    columns = ["Setpoint [°C]", "Comfort Low [°C]", "Zone [°C]"]
+               "R": ["Comfort Low [°C]"], "t": ["sec_elapsed"]}
+    columns = ["Setpoint [°C]", "Comfort Low [°C]", "Zone [°C]", "Unused"]
     assert group_channels(columns, mapping) == {
-        "Y": ["Zone [°C]"], "U": ["Setpoint [°C]"], UNMAPPED: ["Comfort Low [°C]"]}
+        "Y": ["Zone [°C]"], "U": ["Setpoint [°C]"],
+        "R": ["Comfort Low [°C]"], UNMAPPED: ["Unused"]}
     assert group_channels(columns, None) == {"columns": columns}
 
 

@@ -42,7 +42,7 @@ U_COLS = [SETPT]
 
 def make_nm_mapping() -> dict[str, list[str]]:
     return {"Y": list(Y_COLS), "U": list(U_COLS), "D": list(DIST),
-            "t": ["sec_elapsed"]}
+            "R": [LOW, HIGH, TARIFF], "t": ["sec_elapsed"]}
 
 
 # Where the fixture plant record starts, in wall-clock time.
@@ -197,14 +197,14 @@ def make_tracking_plant(sysid_cfg: Config, nm_mapping: dict):
     return dyn_sys.eval(), dyn_sys.nodes[0]
 
 
-def write_data_file(tmp_path, record_path, nm: dict | None = None):
+def write_data_file(tmp_path, record_path, nm: dict | None = None, references=()):
     """A `data.yaml` in `tmp_path` reading `record_path` for every split, with the
     fixture's column roles; returns its path."""
     nm = nm or make_nm_mapping()
     path = tmp_path / "data.yaml"
     path.write_text(yaml.safe_dump({
         "train": str(record_path), "dev": str(record_path), "test": str(record_path),
-        "columns": {role: nm[role] for role in ("Y", "U", "D")},
+        "columns": {**{role: nm[role] for role in ("Y", "U", "D")}, "R": list(references)},
     }, allow_unicode=True), encoding="utf-8")
     return path
 
@@ -216,7 +216,7 @@ def write_splits(cfg, tmp_path, plant: pd.DataFrame,
     record = plant.drop(columns="sec_elapsed").join(references[0]).rename_axis("timestamp")
     path = tmp_path / "plant.csv"
     record.to_csv(path)
-    cfg.data_file = str(write_data_file(tmp_path, path))
+    cfg.data_file = str(write_data_file(tmp_path, path, references=list(references[0])))
     cfg.draws = []
     for i, ref in enumerate(references[1:], start=1):
         draw = tmp_path / f"draw_{i}.csv"

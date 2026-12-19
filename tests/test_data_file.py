@@ -21,7 +21,7 @@ def test_a_split_is_a_path_or_a_list_read_from_beside_the_file(tmp_path):
     data = _write(tmp_path, {"Y": ["Zone"]})
     assert data.train == [str(tmp_path / "data/train.csv")]
     assert data.dev == [str(tmp_path / "d1.csv"), str(tmp_path / "d2.csv")]
-    assert data.columns == {"Y": ["Zone"], "U": [], "D": []}
+    assert data.columns == {"Y": ["Zone"], "U": [], "D": [], "R": []}
 
 
 def test_with_no_roles_it_lists_the_columns_then_what_to_do(tmp_path):
@@ -45,6 +45,24 @@ def test_a_column_no_role_claims_is_allowed_and_listed(tmp_path):
 def test_roles_are_checked_against_the_record_all_at_once(tmp_path):
     with pytest.raises(ValueError, match="(?s)not in the record: .'Nowhere'.*more than one role"):
         nm_mapping(_write(tmp_path, {"Y": ["Zone", "Nowhere"], "D": ["Zone"]}), RECORD)
+
+
+@pytest.mark.parametrize("refs", ["Tariff", ["Zone"], ["Tariff", "Tariff"], ["power"], ["sec_elapsed"]])
+def test_references_must_be_a_list_of_distinct_non_model_columns(tmp_path, refs):
+    with pytest.raises(ValueError, match=r"columns\.R"):
+        _write(tmp_path, {"Y": ["Zone"], "R": refs})
+
+
+def test_references_are_declared_but_excluded_from_model_inputs(tmp_path):
+    from neurotemplate.modeling.pipeline import resolve_nm_mapping
+    from neurotemplate.modeling.config import ModelingConfig
+
+    data = _write(tmp_path, {"Y": ["Zone"], "R": ["Tariff"]})
+    mapping = nm_mapping(data, RECORD)
+    assert mapping["R"] == ["Tariff"]
+    assert "Tariff" not in unclaimed(mapping, RECORD)
+    cfg = ModelingConfig(data_file=str(data.path))
+    assert "R" not in resolve_nm_mapping(cfg, pd.DataFrame(columns=RECORD))
 
 
 def test_a_gap_in_a_column_no_one_reads_is_not_a_failure():

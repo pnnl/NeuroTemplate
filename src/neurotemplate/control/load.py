@@ -8,6 +8,7 @@ Freezing is explicit here: the dynamics is held fixed while the policy trains
 
 from __future__ import annotations
 
+import json
 
 import torch
 
@@ -85,9 +86,15 @@ def load_trained_policy(run_id: str, run_dir=None, sysid_run_dir=None, device=No
     cfg.user_hooks_path = run_hooks_path(artifacts_dir, CONTROL_SNAPSHOT)
     cfg.validate()
     cfg.device = resolve_device(device)
-    _, dyn_node, sysid_cfg, nm_mapping, sysid_stats = load_frozen_dynamics(
+    _, dyn_node, sysid_cfg, _, sysid_stats = load_frozen_dynamics(
         cfg.sysid_run_id, cfg.run_dir if sysid_run_dir is None else sysid_run_dir,
         cfg.weights, device=cfg.device)
+    # Restore the policy's reference order even if the project data file changed.
+    mapping_path = artifacts_dir / "nm_mapping.json"
+    if not mapping_path.exists():
+        raise FileNotFoundError(f"{mapping_path} is missing. For policies trained before "
+                                "explicit references, declare columns.R and retrain the policy.")
+    nm_mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
     # The surrogate's timestep, which every file this run reads must share.
     cfg.steps_per_hour = sysid_cfg.steps_per_hour
     norm_stats = extend_norm_stats(resolve_objective(cfg, nm_mapping), cfg,

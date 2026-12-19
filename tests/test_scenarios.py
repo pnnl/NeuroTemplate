@@ -39,7 +39,7 @@ def test_window_dict_shapes():
     assert d["U"].shape == (n, hmax - 1, len(nm["U"]))
     assert d["D"].shape == (n, W, len(nm["D"]))
     assert d["t"].shape == (n, W, 1)
-    # The objective names the band's two columns, sorted; the tariff column
+    # The objective names the band's two columns, in R order; the tariff column
     # in the frame is named by nothing, so it is not windowed.
     assert d["R"].shape == (n, W, 2)
 
@@ -91,6 +91,25 @@ def test_a_draw_replaces_what_it_shares_with_the_record_it_matches(tmp_path):
     assert train[1][LOW].tolist() == pytest.approx(later[LOW].tolist())
     assert train[1][HIGH].tolist() == pytest.approx(base[HIGH].tolist())
     assert train[0][LOW].tolist() == pytest.approx(base[LOW].tolist())
+
+
+@pytest.mark.parametrize("role", ["Y", "U", "D"])
+def test_a_draw_cannot_replace_model_columns(tmp_path, role):
+    s = full_setup()
+    plant = s["plant"]
+    column = s["nm"][role][0]
+    write_splits(s["cfg"], tmp_path, plant, [make_reference_df(plant), plant[[column]]])
+    with pytest.raises(ValueError, match=r"draw_1.csv.*columns\.R") as error:
+        load_control_splits(s["cfg"], s["nm"])
+    assert column in str(error.value)
+
+
+def test_a_draw_cannot_replace_an_unassigned_csv_column(tmp_path):
+    s = full_setup()
+    plant = s["plant"].assign(unused=1.0)
+    write_splits(s["cfg"], tmp_path, plant, [make_reference_df(plant), plant[["unused"]]])
+    with pytest.raises(ValueError, match=r"columns\.R.*unused"):
+        load_control_splits(s["cfg"], s["nm"])
 
 
 def test_a_draw_matching_no_record_is_refused_and_names_the_ranges(tmp_path):

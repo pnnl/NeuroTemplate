@@ -10,7 +10,8 @@ visited, not only on its one-step error.
 The column roles are yours to set, in `data.yaml`. `Y` is what a controller or its
 objective needs, `U` is what a controller can command, and `D` is what you could know
 without the plant, such as weather or schedules, since a policy is later fed
-`D` from a forecast. A column no role claims is allowed, and each run lists it.
+`D` from a forecast. `R` declares controller references such as prices and comfort limits.
+The model ignores both R and unassigned columns.
 
 **Timing, by role.** `Y` at row t is sampled at t, or measured over the step
 that ends at t (a meter). `U` and `D` at row t are held over the step that

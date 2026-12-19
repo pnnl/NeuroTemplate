@@ -52,6 +52,7 @@ def test_editing_the_hooks_file_after_training_changes_nothing(tmp_path, monkeyp
     with tracked_run(cfg, stdout=[], logout=[]) as logger:
         run_id = logger.run.info.run_id
         snapshot_hooks(load_control_hooks(cfg), CONTROL_SNAPSHOT, logger)
+        logger.log_dict(nm, name="nm_mapping.json")
         train_policy(cfg, problem, *loaders, logger=logger)
 
     windows = build_window_dict(s["frame"], cfg, sysid_cfg, nm,

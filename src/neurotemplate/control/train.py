@@ -27,6 +27,7 @@ from neurotemplate._typing import beartype
 
 from neurotemplate.metrics.card import RESULTS_DIR
 from neurotemplate.metrics.run_summary import write_run_summary
+from neurotemplate.common.data_file import MODEL_ROLES, load_data_file
 from neurotemplate.common.tracking import load_mlflow, save_checkpoint, tracked_run
 from neurotemplate.modeling.experiment import resolve_device, set_seeds, set_threads
 
@@ -97,6 +98,13 @@ def train_control(cfg: ControlConfig,
         load_frozen_dynamics(cfg.sysid_run_id, cfg.run_dir, cfg.weights,
                              device=cfg.device)
     )
+    # A controller may add references after the surrogate was trained.
+    references = load_data_file(cfg.data_file).columns["R"]
+    model_columns = {c for role in MODEL_ROLES for c in nm_mapping[role]}
+    overlap = sorted(set(references) & model_columns)
+    if overlap:
+        raise ValueError(f"{cfg.data_file}: columns.R overlaps the frozen model: {overlap}")
+    nm_mapping = {**nm_mapping, "R": references}
     # The windows mean nothing before the surrogate says the timestep.
     cfg.steps_per_hour = sysid_cfg.steps_per_hour
     # The objective's names resolve against the surrogate's columns, so this
@@ -161,6 +169,7 @@ def train_control(cfg: ControlConfig,
         logout=["train_loss", "dev_loss", "time"] + term_keys,
     ) as logger:
         snapshot_hooks(hooks, CONTROL_SNAPSHOT, logger)
+        logger.log_dict(nm_mapping, name="nm_mapping.json")
         best_dev = train_time_s = trained_balance = None
         if trains:
             cl_system, best_dev, train_time_s = train_policy(

@@ -36,7 +36,7 @@ from pandas import DataFrame
 from neurotemplate._typing import beartype
 
 from neurotemplate.modeling.config import ModelingConfig
-from neurotemplate.common.data_file import ROLES, load_data_file, nm_mapping as read_roles
+from neurotemplate.common.data_file import MODEL_ROLES, load_data_file, nm_mapping as read_roles
 from neurotemplate.common.data_utils import (
     check_complete,
     compute_norm_stats,
@@ -86,7 +86,9 @@ from neurotemplate.metrics.physics import (
 
 def resolve_nm_mapping(cfg: ModelingConfig, df: DataFrame) -> dict[str, list[str]]:
     """The run's column roles, from `data.yaml`, checked against this record."""
-    return read_roles(load_data_file(cfg.data_file), list(df.columns))
+    mapping = read_roles(load_data_file(cfg.data_file), list(df.columns))
+    # Controller references can change independently of the frozen model.
+    return {key: mapping[key] for key in (*MODEL_ROLES, "t")}
 
 
 def resolve_block_spec(hooks, nm_mapping: dict[str, list[str]], cfg: ModelingConfig):
@@ -131,7 +133,7 @@ def prepare_data(cfg: ModelingConfig, hooks) -> PreparedData:
     # checked every file carries the same columns.
     nm_mapping = resolve_nm_mapping(cfg, train_raws[0])
     for name, dfs in (("train", train_raws), ("dev", dev_raws), ("test", test_raws)):
-        check_complete(dfs, [c for role in ROLES for c in nm_mapping[role]], name)
+        check_complete(dfs, [c for role in MODEL_ROLES for c in nm_mapping[role]], name)
     block_spec = resolve_block_spec(hooks, nm_mapping, cfg)
     fill_spinup(cfg, nm_mapping, block_spec)
     cfg.fill_windows(min(len(df) for df in test_raws))

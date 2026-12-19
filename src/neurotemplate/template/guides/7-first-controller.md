@@ -19,7 +19,8 @@ prints.
        df.to_csv(f"data/{split}.csv", index=False)
    ```
 
-   Leave them out of `columns` in `data.yaml`: the model doesn't read them.
+   Under `columns` in `data.yaml`, set `R: [Band Low, Band High]`.
+   Keep Y, U and D as they are. You can reuse the trained model.
    A band that changes over the day, wider at night, is just a column that
    changes.
 

@@ -21,7 +21,20 @@ An objective and the model run to control against (`sysid_run_id`), in
 Those and the column roles are all a run needs: there is no default surrogate, and
 everything else is a default it prints. `nt docs config`
 lists every setting; `nt docs hooks` the hooks, all optional, of which `power_channels` is the one
-a `power` term needs. Column roles come from the surrogate, and the record from `data.yaml`.
+a `power` term needs. The frozen surrogate supplies Y, U and D. Declare references under
+`columns.R` in `data.yaml` alongside those roles. A project might use the following mapping.
+
+```yaml
+columns:
+  Y: [Zone Temperature]
+  U: [Cooling Setpoint]
+  D: [Outdoor Temperature]
+  R: [Band Low, Band High, Tariff]
+```
+
+You can add references after training the model. Older projects must declare
+their references before training a controller. Train a new policy to save
+the input mapping used for reload and export.
 
 ```bash
 nt control train --config custom --set sysid_run_id=<model run id>
@@ -60,11 +73,11 @@ sums squares over the horizon do not carry over.
 The set of regulated outputs is derived from the `relu` and `nrelu` rows,
 and the reportcard scores bands and band changes against exactly those.
 
-**Reference columns are columns of the record no role claims.** A name that is neither
-a surrogate column nor `power`, such as a band, a schedule or a tariff, is read from the
-record. The objective just names it. The policy reads it if its window lists it; the surrogate
-never does. Dividing it for the policy is by its target's stats if it bounds a Y column, and
-otherwise by `reference_scale`, set from its largest magnitude and printed unless you set it.
+The controller uses the subset of R named by the objective, policy window or
+control bounds, in declaration order. Unassigned CSV columns are ignored.
+The policy reads a reference when its window lists it. A reference bounding
+a Y column uses that target's normalization. Other references use
+`reference_scale`, which defaults to the largest training magnitude.
 
 ## What the policy reads: `policy_window`
 
@@ -162,9 +175,10 @@ and it then holds the band better on a tariff it has not seen:
 draws: [data/tariff_later.csv, data/tariff_earlier.csv]
 ```
 
-Each file replaces the columns it shares with the record, matched by timestamp, and adds a pass over the
-training windows. With several records, a draw applies to the one its timestamps match, and matching none
-is a loud error. Dev and test take no draws; to score a held-out tariff, point `test` at a file holding it.
+Each file contains timestamps and one or more declared R columns. It replaces only those
+references and adds a pass over the training windows. Its timestamps must match one
+training record exactly. Dev and test use the original records. To score a held-out
+tariff, point `test` at a file holding it.
 
 ## Bounds: where each command may go
 

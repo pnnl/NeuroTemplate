@@ -47,8 +47,7 @@ def test_a_bounded_setpoint_stays_inside_the_band_at_every_step():
 
 
 def test_a_bound_reads_a_column_the_policy_is_handed():
-    s = full_setup(control_bounds={SETPT: ["Elsewhere [°C]", HIGH]},
-                   reference_scale={"Elsewhere [°C]": 1.0},
+    s = full_setup(control_bounds={SETPT: [LOW, HIGH]},
                    policy_window={"Zone Air Temperature [°C]": {"past": "5m"},
                                   HIGH: {"past": 0, "future": 0}})
     with pytest.raises(ValueError, match="list them in policy_window"):
@@ -262,9 +261,10 @@ def test_the_reportcard_counts_saturation_against_the_band_read_per_step():
     s, out = _rollout(control_bounds={SETPT: [LOW, HIGH]})
     cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
     _, _, hmax = horizons(cfg, sysid_cfg)
-    j = resolve_objective(cfg, nm).r_columns.index(LOW)
+    references = resolve_objective(cfg, nm).r_columns
     [a] = score_rollout(cfg, sysid_cfg, out, nm, ns, eval_time_s=0.0).actuation
     u = out["U"][:, hmax - 1:, 0]
-    floor = out["R"][:, hmax - 1:hmax - 1 + u.shape[1], j]
-    tol = SATURATION_TOL * (a.u_max - a.u_min)
+    band = out["R"][:, hmax - 1:hmax - 1 + u.shape[1]]
+    floor = band[:, :, references.index(LOW)]
+    tol = SATURATION_TOL * (band[:, :, references.index(HIGH)] - floor)
     assert a.frac_at_min == pytest.approx(float((u <= floor + tol).float().mean()))

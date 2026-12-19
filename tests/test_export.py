@@ -409,7 +409,7 @@ def test_a_package_takes_only_what_the_policy_reads(tmp_path, graph_format, read
     inputs = json.loads((result.out_dir / "policy" / "policy.json").read_text())["inputs"]
     assert inputs["y"]["columns"] == [ZONE]
     assert inputs["u_history"]["columns"] == [SETPT]
-    assert inputs["r"]["columns"] == [HIGH, LOW]
+    assert inputs["r"]["columns"] == [LOW, HIGH]
     assert ("d" in inputs) == reads_d
     if reads_d:
         assert inputs["d"]["columns"] == [DIST[1]]
