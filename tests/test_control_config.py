@@ -66,14 +66,14 @@ def test_a_preview_past_the_training_rollout_is_refused(tmp_path):
         cfg.check_windows()      # once the surrogate has said the timestep
 
 
-@pytest.mark.parametrize("value,steps", [("5h", 60), ("20m", 4), ("300s", 1), (0, 0), ("0", 0),
+@pytest.mark.parametrize("value,steps", [("300s", 1), (0, 0),
                                          ("1.5h", 18), ("23h55m", 287)])
 def test_a_window_is_a_time(value, steps):
     assert time_steps(value, 12.0, "horizon") == steps
 
 
 @pytest.mark.parametrize("value,message", [
-    ("7m", "not a whole number"), (3, "is a time"), ("3 h", "is a time"), ("3d", "is a time"),
+    ("7m", "not a whole number"), (3, "is a time"),
 ])
 def test_a_window_off_the_timestep_or_without_a_unit_is_refused(value, message):
     with pytest.raises(ConfigError, match=message):

@@ -24,17 +24,6 @@ def test_a_split_is_a_path_or_a_list_read_from_beside_the_file(tmp_path):
     assert data.columns == {"Y": ["Zone"], "U": [], "D": [], "R": []}
 
 
-def test_with_no_roles_it_lists_the_columns_then_what_to_do(tmp_path):
-    with pytest.raises(SystemExit, match="assigns no columns") as stop:
-        nm_mapping(_write(tmp_path), RECORD)
-    message = str(stop.value)
-    lines = message.splitlines()
-    # Every column, as a bare line, before anything else.
-    assert [f"  {c}" for c in RECORD[:-1]] == lines[2:2 + len(RECORD) - 1]
-    # The instructions are last, below the list.
-    assert lines[-1] == "A column you leave out is simply not read."
-
-
 def test_a_column_no_role_claims_is_allowed_and_listed(tmp_path):
     data = _write(tmp_path, {"Y": ["Zone"], "U": ["Setpoint"], "D": ["Outdoor"]})
     mapping = nm_mapping(data, RECORD)

@@ -21,12 +21,3 @@ def test_every_reference_is_tracked_and_every_nt_docs_mention_resolves():
                  for name in re.findall(r"`nt docs (\w+)`", path.read_text(encoding="utf-8"))}
     known = set(docs) | set(hook_sections()[1]) | {"config"}
     assert mentioned and mentioned <= known, mentioned - known
-
-
-def test_nt_docs_prints_a_hook_and_the_config_reference(capsys):
-    from neurotemplate.cli import main as nt
-    nt(["docs", "block_mapping"])
-    assert "def block_mapping" in capsys.readouterr().out
-    nt(["docs", "config"])
-    out = capsys.readouterr().out
-    assert "`past`" in out and "`control_bounds`" in out

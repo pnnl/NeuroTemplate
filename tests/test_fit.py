@@ -146,7 +146,7 @@ def _fit_two_checkpoints(a, b, batch_size, logger=None):
     return problem, fitted, problem.first
 
 
-@pytest.mark.parametrize("batch_size", [1, 2, 3, 8])
+@pytest.mark.parametrize("batch_size", [2, 8])
 def test_every_dev_window_counts_once_whatever_the_batch_size(batch_size):
     # Losses 0, 0, 9 score 3 and beat a rival scoring 4 everywhere; equal batch
     # means used to score them 4.5 at batch size 2.

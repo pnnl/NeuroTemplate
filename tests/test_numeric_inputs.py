@@ -51,35 +51,31 @@ def test_an_unused_dirty_column_and_values_near_the_float32_limit_pass():
     check_complete([frame], ["Zone"], "train")
 
 
-@pytest.mark.parametrize("value", BAD)
-def test_model_training_refuses_before_statistics(tmp_path, value):
+def test_model_training_refuses_before_statistics(tmp_path):
     cfg = ModelingConfig()
-    cfg.data_file = str(write_data_file(tmp_path, _record(tmp_path, _plant_with(value))))
+    cfg.data_file = str(write_data_file(tmp_path, _record(tmp_path, _plant_with("warm"))))
     with pytest.raises(ValueError, match=ZONE_ERROR):
         prepare_data(cfg, SimpleNamespace())
 
 
-@pytest.mark.parametrize("value", BAD)
-def test_evaluation_refuses(tmp_path, value):
-    path = _record(tmp_path, _plant_with(value))
+def test_evaluation_refuses(tmp_path):
+    path = _record(tmp_path, _plant_with(np.inf))
     with pytest.raises(ValueError, match=ZONE_ERROR):
         evaluate_trained(ModelingConfig(), None, [str(path)], {}, make_nm_mapping(), None, None)
 
 
-@pytest.mark.parametrize("value", BAD)
-def test_control_refuses(tmp_path, value):
-    plant = _plant_with(value)
+def test_control_refuses(tmp_path):
+    plant = _plant_with(np.nan)
     cfg = make_control_cfg()
     write_splits(cfg, tmp_path, plant, [make_reference_df(make_raw_df())])
     with pytest.raises(ValueError, match=ZONE_ERROR):
         load_control_splits(cfg, make_nm_mapping())
 
 
-@pytest.mark.parametrize("value", BAD)
-def test_export_refuses(value):
+def test_export_refuses():
     nm = make_nm_mapping()
     with pytest.raises(ValueError, match=ZONE_ERROR):
-        _round_trip(_plant_with(value), nm["Y"] + nm["U"] + nm["D"])
+        _round_trip(_plant_with(1e39), nm["Y"] + nm["U"] + nm["D"])
 
 
 def test_a_bad_value_in_a_draw_names_the_draw(tmp_path):

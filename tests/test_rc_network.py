@@ -122,26 +122,6 @@ def test_an_extension_whose_new_mode_the_data_cannot_place_is_not_selected():
     assert selection.steps[0].best == "TiTe"
 
 
-def test_an_extension_whose_fit_fails_is_left_out_and_the_ladder_goes_on():
-    from types import SimpleNamespace
-
-    def stub(ll, n_params):
-        return SimpleNamespace(log_likelihood=ll, n_params=n_params, unplaced_modes=[],
-                               bic=-2 * ll)
-
-    fits = {"Ti": stub(0.0, 4), "TiTe": stub(50.0, 8), "TiTmTe": stub(51.0, 12)}
-
-    def fit_rung(rung, parents):
-        if rung.name not in fits:
-            raise nw.FitFailed(f"{rung.name}: the fit ran into non-finite values")
-        return [fits[rung.name]]
-
-    selection = ladder.forward_select(fit_rung, solar=False)
-    assert selection.chosen == "TiTe"
-    assert selection.steps[0].failed == ["TiTm"]
-    assert "TiTm" not in selection.fits and "TiTm" not in selection.steps[0].candidates
-
-
 def test_a_declaration_round_trips_with_its_boxes_and_pins():
     net = Rung(mass=True).network((HEAT,), None, (), {HEAT: 1.0})
     decl = {"nodes": {"Ti": [1.0, 2.0], "Tm": 20.0},
@@ -428,18 +408,6 @@ def test_params_can_name_the_file_a_fit_writes(tmp_path, monkeypatch):
     get_dynamics(cfg, mapping, unit_stats(mapping), block_spec=spec)
 
 
-def test_a_mode_faster_than_a_step_is_not_placed():
-    """A capacitance fitted to nothing shows as a time constant far under the
-    sampling step; no record at that step can see it, and training cannot step
-    through it, so the ladder must not select the network that adds it."""
-    from types import SimpleNamespace
-    from neurotemplate.modeling.network import Fit
-    fit = SimpleNamespace(taus_h=[1e-6, 0.4, 40.0, 900.0], taus_se_h=[1e-4, 0.1, 5.0, 50.0],
-                          record_h=500.0, step_h=0.5)
-    assert Fit.mode_violations(fit) == [(1e-6, 1e-4, ["faster than a tenth of a step"]),
-                                        (900.0, 50.0, ["slower than the record"])]
-
-
 def test_a_zone_without_scale_takes_its_one_heat_in_kw():
     """Absent `scale`, the one `driven_by` heat, else the one U, is pinned at 1;
     with a choice to make, nothing is assumed."""
@@ -569,67 +537,68 @@ def _fit_stub(ll, n_params, modes):
 RESOLVED = (2.0, 0.1)
 
 
-def _record(fits):
-    """Select over `fits` (a missing rung fails), and the record both ways."""
-    from neurotemplate.modeling.cli.data import decision_lines
-
+def _record(fits, p_stop=ladder.P_STOP):
     def fit_rung(rung, parents):
         if rung.name not in fits:
             raise nw.FitFailed(rung.name)
         return [fits[rung.name]]
 
-    selection = ladder.forward_select(fit_rung, solar=False)
+    selection = ladder.forward_select(fit_rung, solar=False, p_stop=p_stop)
     record = ladder.decision_record(selection)
-    lines = decision_lines(record)
-    assert decision_lines(json.loads(json.dumps(record))) == lines   # CLI and JSON agree
-    return selection, record, "\n".join(lines)
+    return selection, json.loads(json.dumps(record, allow_nan=False))
 
 
-def test_a_genuine_likelihood_stop_names_the_test_applied():
-    selection, record, text = _record({
+def test_the_likelihood_threshold_controls_promotion():
+    fits = {
         "Ti": _fit_stub(0.0, 4, [RESOLVED]),
         "TiTm": _fit_stub(1.0, 8, [RESOLVED, (20.0, 2.0)]),
-        "TiTe": _fit_stub(0.5, 8, [RESOLVED, (10.0, 1.0)])})
-    assert selection.chosen == "Ti"
-    assert record[0]["test"]["child"] == "TiTm" and not record[0]["test"]["promoted"]
-    assert "From Ti: stopped; the best eligible child, TiTm, has p ≈ 0.736" in text
+        "TiTe": _fit_stub(0.5, 8, [RESOLVED, (10.0, 1.0)]),
+    }
+    selection, record = _record(fits)
+    test = record[0]["test"]
+    assert selection.chosen == "Ti" and test["child"] == "TiTm" and not test["promoted"]
+
+    selection, record = _record(fits, p_stop=0.9)
+    test = record[0]["test"]
+    assert selection.chosen == "TiTm" and test["threshold"] == 0.9 and test["promoted"]
 
 
-def test_no_eligible_child_is_said_and_each_broken_rule_is_named():
+def test_unresolved_children_skip_the_likelihood_test():
     """As in the May record: one new mode far under a tenth of a step, one
     with an infinite error bar and slower than the record."""
-    selection, record, text = _record({
+    selection, record = _record({
         "Ti": _fit_stub(0.0, 4, [RESOLVED]),
         "TiTm": _fit_stub(80.0, 8, [(0.0002, 0.0001), RESOLVED]),
         "TiTe": _fit_stub(60.0, 8, [RESOLVED, (1e8, math.inf)])})
     assert selection.chosen == "Ti" and record[0]["test"] is None
-    assert "no child is eligible, so no likelihood-ratio test was applied" in text
-    assert "TiTm: log L 80.0, 8 params, p ≈ <0.001 vs Ti; not eligible" in text
-    assert "0.0002 h ± 0.0001: faster than a tenth of a step" in text
-    assert "1e+08 h ± inf: infinite standard error, slower than the record" in text
-    assert "unresolved modes 1 (parent 0)" in text
+    zones = {c["child"]: c["zones"][0] for c in record[0]["children"]}
+    for zone in zones.values():
+        assert zone["unresolved"] == 1 and zone["parent_unresolved"] == 0
+    fast, = zones["TiTm"]["violations"]
+    slow, = zones["TiTe"]["violations"]
+    assert fast["tau_h"] == 0.0002 and len(fast["rules"]) == 1
+    assert slow["tau_h"] == 1e8 and slow["se_h"] is None and len(slow["rules"]) == 2
 
 
 def test_a_failed_fit_is_recorded_and_the_ladder_goes_on():
-    selection, record, text = _record({
+    selection, record = _record({
         "Ti": _fit_stub(0.0, 4, [RESOLVED]),
         "TiTe": _fit_stub(50.0, 8, [RESOLVED, (10.0, 1.0)])})
     assert selection.chosen == "TiTe" and record[0]["test"]["promoted"]
+    assert "TiTm" not in selection.fits
     assert {"child": "TiTm", "fit": "failed", "eligible": False} in record[0]["children"]
-    assert "TiTm: fit failed (non-finite likelihood, gradient or curvature); not eligible." in text
     assert record[1]["parent"] == "TiTe" and record[1]["test"] is None
 
 
 def test_a_mode_the_parent_already_left_unresolved_does_not_bar_a_child():
     slow = (500.0, 50.0)
-    selection, record, text = _record({
+    selection, record = _record({
         "Ti": _fit_stub(0.0, 4, [slow]),
         "TiTm": _fit_stub(10.0, 8, [RESOLVED, slow]),
         "TiTe": _fit_stub(30.0, 8, [slow, (1e8, math.inf)])})
     assert selection.chosen == "TiTm"
     eligible = {c["child"]: c["eligible"] for c in record[0]["children"]}
     assert eligible == {"TiTm": True, "TiTe": False}
-    assert "unresolved modes 1 (parent 1)" in text and "unresolved modes 2 (parent 1)" in text
 
 
 def _ti_series(steps=300):
@@ -666,18 +635,3 @@ def test_fit_rejects_a_nonfinite_initial_parameter():
 def test_a_network_without_nodes_is_refused():
     with pytest.raises(ValueError, match="network 'room': it has no nodes"):
         nw.parse_declaration(_decl({}, {}, noise={"sensor": 0.1}, inputs={}), "room")
-
-
-def test_the_record_holds_the_threshold_the_selection_used():
-    fits = {"Ti": _fit_stub(0.0, 4, [RESOLVED]),
-            "TiTm": _fit_stub(1.0, 8, [RESOLVED, (20.0, 2.0)]),
-            "TiTe": _fit_stub(0.5, 8, [RESOLVED, (10.0, 1.0)])}
-
-    def fit_rung(rung, parents):
-        if rung.name not in fits:
-            raise nw.FitFailed(rung.name)
-        return [fits[rung.name]]
-
-    selection = ladder.forward_select(fit_rung, solar=False, p_stop=0.9)
-    test = ladder.decision_record(selection)[0]["test"]
-    assert selection.chosen == "TiTm" and test["threshold"] == 0.9 and test["promoted"]

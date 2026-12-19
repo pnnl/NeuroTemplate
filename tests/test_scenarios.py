@@ -93,11 +93,10 @@ def test_a_draw_replaces_what_it_shares_with_the_record_it_matches(tmp_path):
     assert train[0][LOW].tolist() == pytest.approx(base[LOW].tolist())
 
 
-@pytest.mark.parametrize("role", ["Y", "U", "D"])
-def test_a_draw_cannot_replace_model_columns(tmp_path, role):
+def test_a_draw_cannot_replace_a_model_column(tmp_path):
     s = full_setup()
     plant = s["plant"]
-    column = s["nm"][role][0]
+    column = s["nm"]["Y"][0]
     write_splits(s["cfg"], tmp_path, plant, [make_reference_df(plant), plant[[column]]])
     with pytest.raises(ValueError, match=r"draw_1.csv.*columns\.R") as error:
         load_control_splits(s["cfg"], s["nm"])

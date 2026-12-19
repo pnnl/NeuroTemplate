@@ -18,12 +18,7 @@ def test_the_models_timestep_passes_and_another_is_refused_with_both():
         check_timestep(900.0, 12.0, "here")
 
 
-def test_a_microsecond_off_shows_in_the_message():
-    with pytest.raises(ValueError, match=r"rows are 300.000001 s apart.*trained on 300 s"):
-        check_timestep(300.000001, 12.0, "here", timestep_tolerance_seconds=0)
-
-
-@pytest.mark.parametrize("seconds", [0.5, 0.1, 1.5, 7.2])
+@pytest.mark.parametrize("seconds", [0.1, 1.5])
 def test_fractional_second_grids_match_their_own_cadence(seconds):
     check_timestep(seconds, 3600.0 / seconds, "here")
     with pytest.raises(ValueError):

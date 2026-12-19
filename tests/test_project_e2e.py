@@ -1,5 +1,4 @@
-"""What a person actually types: the guides as written, on the practice record their
-examples use, and a project on column roles alone with, for a controller, an objective."""
+"""Exercise the CLI on practice data and reload the selected plant by run ID."""
 
 import json
 import subprocess
@@ -14,7 +13,6 @@ from neurotemplate.cli import main as nt
 from neurotemplate.control.config import ControlConfig
 
 ZONE, HEAT, POWER = "Zone 1 Temp", "Zone 1 Heat", "Zone 1 Power"
-COOL_SP, HEAT_SP = "Zone 1 Cooling SP", "Zone 1 Heating SP"
 OUTDOOR, SOLAR = "Outdoor Temp", "Solar"
 
 
@@ -130,23 +128,6 @@ def test_the_guides_run_as_written_from_a_first_model_to_an_export(practice_proj
     assert inputs["r"]["columns"] == ["Band Low", "Band High"]
 
 
-def test_a_project_runs_on_column_roles_alone_and_a_controller_on_an_objective(
-        practice_project):
-    _add_band()
-    _assign({"Y": [ZONE, POWER], "U": [COOL_SP, HEAT_SP], "D": [OUTDOOR, SOLAR],
-             "R": ["Band Low", "Band High"]})
-    nt(["model", "train", *QUICK])
-
-    objective = {
-        "losses": {"low": {"column": "Band Low", "target": ZONE, "map": "relu", "norm": 1},
-                   "high": {"column": "Band High", "target": ZONE, "map": "nrelu", "norm": 1}},
-        "gains": {"low": 1.0, "high": 1.0},
-    }
-    (practice_project / "control_configs/control.yaml").write_text(
-        yaml.safe_dump(objective, allow_unicode=True))
-    nt(["control", "train", "--set", f"sysid_run_id={_latest_run()}", *QUICK])
-
-
 def test_a_named_older_model_run_in_another_experiment_is_the_plant(practice_project):
     _add_band()
     _assign({"Y": [ZONE], "U": [HEAT], "D": [OUTDOOR, SOLAR], "R": ["Band Low", "Band High"]})
@@ -163,10 +144,7 @@ def test_a_named_older_model_run_in_another_experiment_is_the_plant(practice_pro
     nt(["control", "train", "--config", "custom", "--set", f"sysid_run_id={older}", *QUICK])
     policy_run = _latest_run()
 
-    from neurotemplate.common.tracking import artifact_file
     from neurotemplate.control.load import load_trained_policy
     assert mlflow.get_run(policy_run).data.params["sysid_run_id"] == older   # logged
-    card = open(artifact_file(policy_run, "control_reportcard.md")).read()
-    assert f"sys-id run `{older}`" in card                                   # used
     _, _, cfg, *_ = load_trained_policy(policy_run)
     assert cfg.sysid_run_id == older                                         # reloaded

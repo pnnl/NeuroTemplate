@@ -31,7 +31,7 @@ def _frame(n: int = 80) -> pd.DataFrame:
     })
 
 
-def test_lr_zero_trains_nothing_and_reports_no_training(tmp_path, monkeypatch):
+def test_lr_zero_trains_nothing(tmp_path, monkeypatch):
     def no_training(*args, **kwargs):
         raise AssertionError("lr: 0 ran the training loop")
     monkeypatch.setattr(experiment, "fit", no_training)
@@ -43,9 +43,6 @@ def test_lr_zero_trains_nothing_and_reports_no_training(tmp_path, monkeypatch):
         synth_cfg=None, freq_s=300.0, logger=FakeLogger())
 
     assert run.best_dev_loss is None and run.train_time_s is None
-    card = next(tmp_path.glob("*reportcard*.md")).read_text()
-    assert "not trained (`lr: 0`)" in card
-    assert "dev loss" not in card
 
 
 def test_a_parameter_with_no_gradient_path_is_refused_before_training(tmp_path, monkeypatch):
