@@ -92,12 +92,10 @@ class ControlConfig(TimedWindows):
     # and `{column: power, norm: 1, weight: Tariff}` prices what `power_channels`
     # meters. A band or a tariff is a column of the record no role claims. See
     # `nt docs control` for every map. Two flat dicts, so a gain can be swept
-    # with --set without restating the table.
+    # with --set without restating the table. Values are used as supplied.
+    # Unit labels are optional metadata. Prepare compatible scales before training.
     losses: dict[str, dict] = field(default_factory=dict)
     gains: dict[str, float] = field(default_factory=dict)
-    # The unit `power` is in, W, kW or MW: what converts it to a tariff's kWh for a
-    # `signed` term and the reported bill. null: undeclared, and nothing is converted.
-    power_unit: Optional[str] = None
 
     # ── Policy network ───────────────────────────────────────────
     # Network family (see control.policy.policy_catalog). "linear" ignores

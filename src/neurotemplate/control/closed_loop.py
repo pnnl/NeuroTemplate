@@ -21,7 +21,6 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from neurotemplate.common.data_utils import parse_column_unit
 from neurotemplate.nm.system import SystemPreview
 from neurotemplate.nm.problem import Problem
 from neurotemplate.nm.loss import Loss, PenaltyLoss
@@ -88,22 +87,8 @@ def power_term(cfg, nm_mapping: dict[str, list[str]]):
     channels = power_channels(hooks, nm_mapping)
     if not channels:
         return None
-    check_power_unit(cfg.power_unit, channels)
     indices = [nm_mapping["Y"].index(c) for c in channels]
     return lambda yn, u, d: sum(yn[:, :, i] for i in indices)
-
-
-def check_power_unit(power_unit, channels: list[str]) -> None:
-    """Refuse a sum of meters in different units, or meters whose names state a unit
-    other than the declared `power_unit`: the library converts nothing silently."""
-    units = {c: parse_column_unit(c) for c in channels}
-    stated = {u for u in units.values() if u is not None}
-    if len(stated) > 1:
-        raise ValueError(f"power_channels sum meters in different units {units}: convert "
-                         "them to one unit in your prep script.")
-    if power_unit is not None and stated and stated != {power_unit}:
-        raise ValueError(f"power_unit is {power_unit!r}, but the power channels' names "
-                         f"say {units}.")
 
 
 def power_channels(hooks, nm_mapping: dict[str, list[str]]) -> list[str]:
@@ -163,7 +148,7 @@ def build_window_objective(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
 
 def build_term_values(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
     """`rollout -> {term name: [batch]}`, each term's window value before its gain:
-    what the report prints beside the bill, on the same rollout."""
+    as reported on the same rollout."""
     objective, _, term_value = _term_values(cfg, sysid_cfg, nm_mapping)
     return lambda data: {term.name: term_value(term, data) for term in objective.terms}
 
@@ -219,8 +204,6 @@ def _term_values(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
             weight = series(term.weight, data, held=True)
             if term.map == "first_difference" and not lead:
                 weight = weight[:, 1:]
-        if term.signed:
-            h = h * objective.kw_per_unit
         return window_power_mean(h, term.norm, weight, term.signed)
 
     return objective, keys, term_value

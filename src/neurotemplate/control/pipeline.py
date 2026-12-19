@@ -62,8 +62,7 @@ class ControlResults:
     response: list[JumpResponse]       # reaction to band jumps
     energy: Optional[EnergyMetrics]    # None if power_metric not implemented
     eval_time_s: float
-    # Each term's mean window value on this rollout, before its gain: a signed row in
-    # the tariff's money per hour, any other in its operand's physical units.
+    # Each term's mean window value on this rollout, before its gain.
     terms: dict[str, float] = field(default_factory=dict)
 
 
@@ -248,7 +247,7 @@ def score_rollout(
             for term in objective.terms
             if term.column == POWER and term.weight is not None
         }
-        energy = energy_metrics(power, step_hours, weights, objective.kw_per_unit)
+        energy = energy_metrics(power, step_hours, weights)
 
     return ControlResults(
         comfort_violation_rate=violation_rate,
@@ -314,8 +313,6 @@ def _flat_control_metrics(results: ControlResults) -> dict:
         flat[f"{prefix}_frac_negative_power"] = results.energy.frac_negative
         for name, value in results.energy.weighted_energy.items():
             flat[f"{prefix}_{metric_key(name)}_weighted_energy"] = value
-        for name, value in results.energy.bill.items():
-            flat[f"{prefix}_{metric_key(name)}_bill"] = value
     return flat
 
 
@@ -386,10 +383,9 @@ def plot_closed_loop(
     }
     power_signal = power_term(cfg, nm_mapping)
     if power_signal is not None:
-        how = "power_metric" if hasattr(hooks, "power_metric") else "sum of power_channels"
-        meter_units = {parse_column_unit(name) for name in power}
-        unit = cfg.power_unit or (meter_units.pop() if len(meter_units) == 1 else None)
-        label = f"power ({how})" + ("" if unit is None else f" [{unit}]")
+        label = "power (power_metric)"
+        if not hasattr(hooks, "power_metric"):
+            label = axis_label(norm_stats, list(power), "power (sum of power_channels)")
         power[label] = power_signal(*power_inputs(out, hmax)).detach().cpu()
 
     # A band edge can also price or cap the interval starting at the same row.

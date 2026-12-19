@@ -97,7 +97,6 @@ def _runtime(s, data, hmax):
     planner.torch, planner.horizon, planner.hmax = torch, P, hmax
     block = _mpc_block(mpc, cfg, nm)
     planner.terms, planner.bounds = block["terms"], []
-    planner.kw_per_unit = block["kw_per_unit"]
     planner.umin, planner.umax = mpc.umin, mpc.umax
     hooks = load_control_hooks(cfg)
     if hasattr(hooks, "power_metric"):
@@ -184,39 +183,44 @@ def test_endpoint_band_and_constant_price(tmp_path):
 SIGNED = {"cost": {"column": "power", "norm": 1, "weight": TARIFF, "signed": True}}
 
 
+# The project chooses how to convert the raw meter for its tariff.
+KILOWATTS = METERS + f"""
+def power_metric(yn, U, D, nm_mapping):
+    return yn[:, :, nm_mapping["Y"].index({FAN_P!r})] / 1000
+"""
+
+
 @pytest.mark.parametrize("watts", [1000.0, -1000.0])
-def test_one_kw_for_an_hour_bills_twenty_cents_and_an_export_earns_them(tmp_path, watts):
-    """1,000 W over twelve 5-minute steps at $0.20/kWh: training's rate times the
-    hour, the report's bill and the planner's rate all give ±$0.20."""
-    s = _setup(tmp_path, losses=SIGNED, power_unit="W", horizon="1h")
+def test_only_the_hook_converts_watts_to_kw(tmp_path, watts):
+    s = _setup(tmp_path, hooks=KILOWATTS, losses=SIGNED, horizon="1h")
     data, hmax = _data(s, tariff=lambda r: 0.20, fan=lambda r: watts)
-    hours = s["cfg"].horizon_steps / 12
-    assert _training(s, data) * hours == pytest.approx(watts / 5000, rel=1e-5)
-    assert _runtime(s, data, hmax) * hours == pytest.approx(watts / 5000, rel=1e-5)
+    expected = watts / 1000 * 0.20
+    assert _training(s, data) == pytest.approx(expected)
+    assert _runtime(s, data, hmax) == pytest.approx(expected)
     energy = _report(s, data)
-    assert energy.bill[TARIFF] == pytest.approx(watts / 5000, rel=1e-5)
+    assert energy.weighted_energy[TARIFF] == pytest.approx(expected)
     assert energy.frac_negative == (1.0 if watts < 0 else 0.0)
-    assert energy.min_power == pytest.approx(watts)
+    assert energy.min_power == pytest.approx(watts / 1000)
 
 
-def test_a_magnitude_cost_keeps_its_legacy_value_on_an_export(tmp_path):
-    s = _setup(tmp_path, power_unit="W", horizon="1h")
-    data, hmax = _data(s, tariff=lambda r: 0.20, fan=lambda r: -1000.0)
-    assert _training(s, data) == pytest.approx(200.0, rel=1e-5)        # |P|·price, W
-    assert _report(s, data).bill[TARIFF] == pytest.approx(-0.20, rel=1e-5)
+def test_magnitude_objective_and_signed_integral(tmp_path):
+    s = _setup(tmp_path, horizon="1h")
+    data, _ = _data(s, tariff=lambda r: 0.20, fan=lambda r: -1000.0)
+    assert _training(s, data) == pytest.approx(200.0)
+    assert _report(s, data).weighted_energy[TARIFF] == pytest.approx(-200.0)
 
 
 def test_opposing_meters_and_a_negative_tariff(tmp_path):
     """Fan imports 1000 W, DX exports 1500 W: net -500 W. A negative price turns the
     export into a cost."""
-    s = _setup(tmp_path, losses=SIGNED, power_unit="W")
+    s = _setup(tmp_path, losses=SIGNED)
     data, hmax = _data(s, tariff=lambda r: -0.10, fan=lambda r: 1000.0, dx=lambda r: -1500.0)
-    assert _training(s, data) == pytest.approx(0.05, rel=1e-5)
-    assert _runtime(s, data, hmax) == pytest.approx(0.05, rel=1e-5)
+    assert _training(s, data) == pytest.approx(50.0, rel=1e-5)
+    assert _runtime(s, data, hmax) == pytest.approx(50.0, rel=1e-5)
 
 
 def test_the_signed_bill_descends_toward_more_export(tmp_path):
-    s = _setup(tmp_path, losses=SIGNED, power_unit="W")
+    s = _setup(tmp_path, losses=SIGNED)
     data, _ = _data(s, tariff=lambda r: 0.20, fan=lambda r: 500.0)
     data["yn"].requires_grad_(True)
     loss = build_control_loss(s["cfg"], s["sysid_cfg"], s["nm"])(data)["cost_loss"]
@@ -242,29 +246,29 @@ def test_a_non_finite_first_loss_still_stops_training():
 ])
 def test_unsupported_signed_terms_are_refused(tmp_path, entry, match):
     with pytest.raises(ValueError, match=match):
-        _setup(tmp_path, losses={"cost": entry}, power_unit="W")
+        _setup(tmp_path, losses={"cost": entry})
 
 
-def test_signed_billing_needs_a_declared_unit(tmp_path):
-    with pytest.raises(ValueError, match="power_unit"):
-        _setup(tmp_path, losses=SIGNED)
-
-
-@pytest.mark.parametrize("unit, hooks, match", [
-    ("kW", METERS, "names say"),
-    ("BTU", METERS, "power_unit must be"),
-    ("W", f"def power_channels(nm):\n    return [{FAN_P!r}, 'Z']\n", None),
+@pytest.mark.parametrize("meter, weight", [
+    ("Fan", "Price"),
+    (FAN_P, TARIFF),
+    ("Fan [MW]", "Price [$/MWh]"),
+    ("Fan [kg/h]", "Price [$/kg]"),
 ])
-def test_ambiguous_units_are_refused(tmp_path, unit, hooks, match):
-    from neurotemplate.control.closed_loop import check_power_unit
-    if match is None:   # one meter states W, one states nothing: W is consistent
-        check_power_unit(unit, [FAN_P, "Z"])
-        with pytest.raises(ValueError, match="different units"):
-            check_power_unit(unit, [FAN_P, "Battery [kW]"])
-        return
-    with pytest.raises(ValueError, match=match):
-        s = _setup(tmp_path, hooks=hooks, power_unit=unit)
-        build_control_loss(s["cfg"], s["sysid_cfg"], s["nm"])
+def test_labels_do_not_change_arithmetic(tmp_path, meter, weight):
+    hooks = f"def power_channels(nm): return [{meter!r}, {DX_P!r}]"
+    s = _setup(tmp_path, hooks=hooks, horizon="10m", reference_scale={weight: 1.0},
+               losses={"cost": {**SIGNED["cost"], "weight": weight}})
+    data, h = _data(s, fan=lambda r: -1200.0, dx=lambda r: 200.0)
+    nm = s["nm"]
+    nm["Y"][nm["Y"].index(FAN_P)] = meter
+    columns = resolve_objective(s["cfg"], nm).r_columns
+    data["R"][..., columns.index(weight)] = 0.20
+    assert _training(s, data) == pytest.approx(-200.0)
+    assert _runtime(s, data, h) == pytest.approx(-200.0)
+    results = score_rollout(s["cfg"], s["sysid_cfg"], data, nm, s["norm_stats"], 0.0)
+    assert results.terms["cost"] == pytest.approx(-200.0)
+    assert results.energy.weighted_energy[weight] == pytest.approx(-200.0 / 6)
 
 
 # ── 12: the first move is charged against the last command applied ───────
@@ -340,7 +344,7 @@ def _check_runtime(m):
     """`_Planner.__init__`'s checks, on a spec that never reaches its model files."""
     spec = {"u_columns": [SETPT],
             "mpc": {"lr": 0.1, "rtol": 0.0, "patience": 1, "max_iters": 1, "umin": [0.0],
-                    "umax": [1.0], "control_bounds": [], "power": False, "kw_per_unit": None,
+                    "umax": [1.0], "control_bounds": [], "power": False,
                     "terms": [{"name": "du", "column": m.pop("column", SETPT),
                                "map": "first_difference", "target": m.pop("target", None)}], **m}}
     from pathlib import Path
@@ -350,19 +354,6 @@ def _check_runtime(m):
 def test_the_runtime_refuses_a_one_step_difference_of_anything_but_a_command():
     with pytest.raises(ValueError, match="one-step"):
         _check_runtime({"hmax": 4, "horizon": 1, "column": "power"})
-
-
-# ── Review round: tariff basis, history, one-step reports, term values, plots ──
-
-MWH = "Tariff [$/MWh]"
-
-
-def test_a_signed_bill_against_a_tariff_not_per_kwh_is_refused(tmp_path):
-    with pytest.raises(ValueError, match="not per kWh"):
-        _setup(tmp_path, losses={"cost": {**SIGNED["cost"], "weight": MWH}},
-               power_unit="W", reference_scale={MWH: 1.0})
-    s = _setup(tmp_path, losses=SIGNED, power_unit="W")          # the $/kWh control
-    assert s["cfg"].power_unit == "W"
 
 
 def test_a_rollout_missing_its_applied_command_is_refused(tmp_path):
@@ -401,7 +392,7 @@ def test_two_interval_bill_and_first_move(tmp_path):
     """Trace: previous U 0.25, then U [1, 0.5]; meters [1000, -2000] W; start
     prices [0.10, 0.40] $/kWh and an end sentinel 0.20."""
     s = _setup(tmp_path, losses={**SIGNED, **MOVES}, gains={"cost": 1.0, "du": 1.0},
-               power_unit="W", horizon="10m")
+               hooks=KILOWATTS, horizon="10m")
     _, _, hmax = horizons(s["cfg"], s["sysid_cfg"])
     tariff = {hmax - 1: 0.10, hmax: 0.40, hmax + 1: 0.20}
     meters = {hmax: 1000.0, hmax + 1: -2000.0}
@@ -412,8 +403,8 @@ def test_two_interval_bill_and_first_move(tmp_path):
     assert _training(s, data, "du") == pytest.approx(0.625, rel=1e-5)
     assert _runtime(s, data, hmax) == pytest.approx(0.275, rel=1e-5)
     results = score_rollout(s["cfg"], s["sysid_cfg"], data, s["nm"], s["norm_stats"], 0.0)
-    assert results.energy.bill[TARIFF] == pytest.approx(-0.70 / 12, rel=1e-5)
-    assert results.terms["cost"] * 2 / 12 == pytest.approx(results.energy.bill[TARIFF])
+    assert results.energy.weighted_energy[TARIFF] == pytest.approx(-0.70 / 12, rel=1e-5)
+    assert results.terms["cost"] * 2 / 12 == pytest.approx(results.energy.weighted_energy[TARIFF])
     assert results.terms["du"] == pytest.approx(0.625, rel=1e-5)
     assert results.mean_abs_du == pytest.approx(0.625, rel=1e-5)   # first move counted
 
@@ -448,27 +439,20 @@ def test_one_command_with_nothing_before_it_reports_no_effort(tmp_path):
     assert results.mean_abs_du is None and results.actuation[0].mean_abs_du is None
 
 
-def test_a_hook_only_power_is_plotted_with_its_unit(tmp_path):
+def test_a_hook_only_power_is_plotted_without_assuming_units(tmp_path):
     hooks = "def power_metric(yn, U, D, nm_mapping):\n    return yn[:, :, 0] * 0 - 1000.0\n"
-    s = _setup(tmp_path, hooks=hooks, power_unit="W")
+    s = _setup(tmp_path, hooks=hooks)
     data, _ = _data(s, tariff=lambda r: 0.2)
     frame = _plot(s, data, tmp_path)
-    assert (frame["power (power_metric) [W]"] == -1000.0).all()
+    assert (frame["power (power_metric)"] == -1000.0).all()
 
 
-def test_only_compatible_weights_produce_bills(tmp_path):
-    losses = {name: {"column": "power", "norm": 1, "weight": weight}
-              for name, weight in (("cost", TARIFF), ("other", MWH))}
-    s = _setup(tmp_path, losses=losses, gains={"cost": 1.0, "other": 1.0},
-               power_unit="W", horizon="10m", reference_scale={TARIFF: 1.0, MWH: 1.0})
-    data, _ = _data(s, fan=lambda r: 1000.0, tariff=lambda r: 0.20)
-    columns = resolve_objective(s["cfg"], s["nm"]).r_columns
-    data["R"][..., columns.index(MWH)] = 200.0
-    with pytest.warns(UserWarning, match="MWh"):
-        energy = _report(s, data)
-    assert energy.bill == pytest.approx({TARIFF: 0.20 / 6})
-    assert energy.weighted_energy[MWH] == pytest.approx(200_000 / 6)
-    assert _training(s, data, "other") == pytest.approx(200_000)
+def test_plot_keeps_raw_labels_and_does_not_assign_them_to_a_hook(tmp_path):
+    s = _setup(tmp_path, hooks=KILOWATTS, losses=SIGNED)
+    data, _ = _data(s, fan=lambda r: -1000.0)
+    frame = _plot(s, data, tmp_path)
+    assert (frame[FAN_P] == -1000.0).all()
+    assert (frame["power (power_metric)"] == -1.0).all()
 
 
 @pytest.mark.parametrize("target", ["power", ZONE])

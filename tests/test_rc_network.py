@@ -438,17 +438,18 @@ def test_a_mode_faster_than_a_step_is_not_placed():
     assert Fit.unplaced_modes.fget(fit) == [1e-6, 900.0]
 
 
-def test_a_zone_without_scale_takes_its_one_heat_in_kw():
+@pytest.mark.parametrize("heat", [HEAT, "Heat", "Price [$/MWh]"])
+def test_a_zone_pins_the_declared_input_regardless_of_label(heat):
     """Absent `scale`, the one `driven_by` heat, else the one U, is pinned at 1;
     with a choice to make, nothing is assumed."""
     from neurotemplate.modeling.blocks import build_blocks, zone_scale
 
-    mapping = {"Y": ["zone", HEAT], "U": ["sp", "blind"], "D": ["out"], "t": ["sec_elapsed"]}
-    spec = {"hvac": {"Y": [HEAT], "U": ["sp"], "D": [], "reads": ["zone"]},
-            "room": {"Y": ["zone"], "U": ["blind"], "D": ["out"], "driven_by": [HEAT],
+    mapping = {"Y": ["zone", heat], "U": ["sp", "blind"], "D": ["out"], "t": ["sec_elapsed"]}
+    spec = {"hvac": {"Y": [heat], "U": ["sp"], "D": [], "reads": ["zone"]},
+            "room": {"Y": ["zone"], "U": ["blind"], "D": ["out"], "driven_by": [heat],
                      "ambient": "out"}}
     blocks = {b.name: b for b in build_blocks(mapping, spec)}
-    assert zone_scale(blocks["room"]) == ({HEAT: 1.0}, [HEAT])
+    assert zone_scale(blocks["room"]) == ({heat: 1.0}, [heat])
     spec["room"].pop("driven_by")
     spec["room"]["U"] = ["blind", "sp"]
     spec.pop("hvac")

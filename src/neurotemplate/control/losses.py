@@ -20,13 +20,12 @@ optional), then the `map`, then the `norm` — the power mean
     horizon, and it is homogeneous of degree 1 in the operand, so every term's
     gain scales the same way when units change.
   - Everything is in physical units, so a gain is per physical unit of the
-    operand; `power` is in the hook's units, which `power_unit` declares.
+    operand. Column labels never change the calculation.
   - A `weight` is data — a reference or disturbance column, in its physical
     units. A tariff is not a kind of reference; it is the `weight` of a power
     term.
-  - `signed: true` (norm 1 only) bills `power` with its sign: an export earns its
-    tariff. It converts the meter to kW (`power_unit`), so the term is a rate in the
-    tariff's money per hour, and the rate times the window's hours is its bill.
+  - `signed: true` (weighted power, norm 1) computes mean(weight · power)
+    in the supplied scales. The default uses the magnitude of power.
 
 For the transition k to k+1, read commands, prices, caps and disturbances
 at k. Read outputs, meters and bands on those outputs at k+1. A command
@@ -63,12 +62,10 @@ from neurotemplate.common.data_utils import NormStats, parse_column_unit
 
 from neurotemplate._typing import beartype
 
-#: The `power_metric` hook's output, in the units `power_unit` declares.
+#: The power hook's output or the sum of the selected meters.
 POWER = "power"
 MAPS = ("relu", "nrelu", "first_difference")
 ENTRY_KEYS = {"column", "target", "map", "norm", "weight", "signed"}
-#: Each `power_unit` as kW, the basis of a tariff in money per kWh.
-KW_PER_UNIT = {"W": 1e-3, "kW": 1.0, "MW": 1e3}
 #: A term's output key is `<name>_loss`; PenaltyLoss already writes these two.
 RESERVED_NAMES = {"objective", "penalty"}
 #: The window-dict key each role is read from.
@@ -114,7 +111,6 @@ class Objective:
     r_columns: list[str]       # sorted, so YAML order never moves a policy input
     bound_to: dict[str, str]   # reference column -> the Y column whose stats it takes
     bands: list[Band]          # in nm_mapping["Y"] order
-    kw_per_unit: Optional[float] = None   # `power_unit` as kW; None: undeclared
 
     @property
     def regulated(self) -> list[str]:
@@ -270,30 +266,12 @@ def resolve_objective(cfg, nm_mapping: dict[str, list[str]]) -> Objective:
     _require(not stray, f"reference_scale names {stray}, which are not "
              f"reference columns of the objective ({r_columns}).")
 
-    _require(cfg.power_unit is None or cfg.power_unit in KW_PER_UNIT,
-             f"power_unit must be one of {list(KW_PER_UNIT)} or null; got {cfg.power_unit!r}.")
-    signed = [t.name for t in terms if t.signed]
-    _require(not signed or cfg.power_unit is not None,
-             f"losses {signed} bill power with its sign, which needs `power_unit` "
-             f"declared ({list(KW_PER_UNIT)}) to convert the meter to the tariff's kWh.")
-    for term in (t for t in terms if t.signed):
-        _require(per_kwh(term.weight),
-                 f"losses[{term.name!r}] bills against {term.weight!r}, whose unit "
-                 f"{parse_column_unit(term.weight)!r} is not per kWh: a signed bill converts "
-                 "power to kW. Rescale the tariff to per kWh in your prep script.")
     objective = Objective(terms=terms, roles=roles, r_columns=r_columns,
-                          bound_to=bound_to, bands=_bands(terms, nm_mapping),
-                          kw_per_unit=None if cfg.power_unit is None else KW_PER_UNIT[cfg.power_unit])
+                          bound_to=bound_to, bands=_bands(terms, nm_mapping))
     # The first resolution discovers the columns used to build the default window.
     if cfg.policy_window:
         check_command_history(objective, cfg)
     return objective
-
-
-def per_kwh(weight: str) -> bool:
-    """Whether a weight is priced per kWh: its name states `.../kWh`, or no unit."""
-    unit = parse_column_unit(weight)
-    return unit is None or unit.replace(" ", "").endswith("/kWh")
 
 
 def differences_from_applied(term: LossTerm, objective: Objective) -> bool:
@@ -392,8 +370,7 @@ def window_power_mean(h: torch.Tensor, q: float,
     inside its band throughout) is the common case, so it is taken only where
     the mean is positive; elsewhere the value and its gradient are 0. With
     q = 1 there is no root, so a negative weight (a market paying to absorb
-    load) passes through as a negative cost. `signed` keeps `h`'s own sign too (net
-    billing: an export is a credit); it needs q = 1.
+    load) passes through as a negative cost. `signed` keeps `h`'s sign for q = 1.
     """
     if signed and q != 1:
         raise ValueError(f"a signed power mean needs norm 1; got {q:g}.")

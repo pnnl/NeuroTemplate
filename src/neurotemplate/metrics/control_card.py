@@ -195,7 +195,7 @@ def _objective_section(cfg, sysid_cfg, objective: Objective,
     ]
     for t in objective.terms:
         operand = f"`{t.column}`" + ("" if t.target is None else f" − `{t.target}`")
-        map_ = "signed (net, money/h)" if t.signed else t.map or "—"
+        map_ = "signed" if t.signed else t.map or "—"
         value = results.terms.get(t.name) if results is not None else None
         row = (f"| {t.name} | {operand} | {map_} | {t.norm:g} | "
                f"{'—' if t.weight is None else f'`{t.weight}`'} | {t.gain:g} | "
@@ -237,23 +237,16 @@ def _comfort_section(results) -> str:
     body.append(f"\n- Effort: mean |ΔU| {effort} over every command.")
     e = results.energy
     if e is None:
-        body.append("- Energy: n/a (no `power_metric`).")
+        body.append("- Energy unavailable (no power signal).")
     else:
-        weighted = "".join(f" · ∫`{w}`·power {v:.4g}" for w, v in e.weighted_energy.items())
-        body.append(f"- Energy, in `power_metric`'s units (energy is power·h; a weighted "
-                    f"integral is not unit-converted): mean power {e.mean_power:.4g} · per "
-                    f"window {e.total_energy:.4g} · peak {e.peak_power:.4g} · mean window "
-                    f"peak {e.mean_window_peak:.4g}{weighted}")
-        body.append(f"- Power below zero (an export, or an import-only meter predicted "
-                    f"negative): {e.frac_negative * 100:.1f}% of steps, minimum "
-                    f"{e.min_power:.4g}.")
-        if e.bill:
-            bills = " · ".join(f"`{w}` {v:.4g}" for w, v in e.bill.items())
-            body.append(f"- Bill per window, power in kW against each weight per kWh, signed "
-                        f"(an export is a credit): {bills}. It is reported apart from the "
-                        "objective: only a `signed` row's test value (before gain) times the "
-                        "window's hours equals it; a magnitude row prices |power| in its own "
-                        "units.")
+        body.append(f"- Mean power {e.mean_power:.4g} · peak {e.peak_power:.4g} · "
+                    f"mean window peak {e.mean_window_peak:.4g} · "
+                    f"energy per window {e.total_energy:.4g} (power × hours).")
+        body.append(f"- Power below zero on {e.frac_negative * 100:.1f}% of steps, "
+                    f"minimum {e.min_power:.4g}.")
+        for name, value in e.weighted_energy.items():
+            body.append(f"- Weighted energy for `{name}` averages {value:.4g} per window "
+                        "(sum of weight × signed power × step hours, before gain).")
     return _section("Comfort", "\n".join(body))
 
 

@@ -11,6 +11,10 @@ with the meter, temperature and comfort band at 13:05. A movement penalty
 also needs the command actually applied before 13:00. See
 [interval timing and command history](src/neurotemplate/docs/CONTROL.md#interval-timing).
 
+**Choose consistent units and scales for your project.** Column names may
+include labels like `Heat [kW]` for plots and exported metadata. Calculations
+use the supplied numbers. Control integrals use elapsed hours.
+
 ```bash
 uv init my_app && cd my_app
 uv add "NeuroTemplate @ git+https://github.com/pnnl/NeuroTemplate"

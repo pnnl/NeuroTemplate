@@ -67,7 +67,9 @@ P is one. A weight on each change comes from the new action's row.
 A difference of a tracking error (`column − target`), output, disturbance
 or `power` uses the P − 1 changes inside the window and requires P ≥ 2.
 
-**Existing projects.** Remove the old objective version setting from configs.
+**Existing projects.** Remove the old objective version and `power_unit` settings
+from configs. If you relied on automatic conversion to kW, convert the meter or
+the tariff explicitly. Use `weighted_energy` in place of the separate `bill` field.
 Recompute historical scores that used endpoint tariffs or skipped the first
 move. Retrain affected policies and regenerate exports before comparing runs.
 
@@ -111,42 +113,46 @@ record. The objective just names it. The policy reads it if its window lists it;
 never does. Dividing it for the policy is by its target's stats if it bounds a Y column, and
 otherwise by `reference_scale`, set from its largest magnitude and printed unless you set it.
 
-## Signed power and units: `power_unit`, `signed`
+## Signed power and weighted energy
 
-`power` is in the units of your meters or `power_metric`; declare them with `power_unit`
-(`W`, `kW` or `MW`). Meters whose names state different units, or a unit other than the
-declared one, are refused: the library converts nothing silently. A tariff is priced per kWh:
-a signed row against a column whose name states another basis (`Tariff [$/MWh]`) is refused,
-and a column with no unit in its name is taken as per kWh.
-
-A plain cost row `{column: power, norm: 1, weight: Tariff}` prices the **magnitude** of power,
-so exporting costs as much as importing. For a site that exports (solar, a battery), bill net
-power with its sign:
+Column names identify signals. A trailing label like `[kW]` is optional display
+metadata. You choose the units of each input, the weights and the gains. The
+library adds the columns in `power_channels` as supplied. If you define
+`power_metric`, its output replaces that sum. Use data preparation or the
+hook for any conversions.
 
 ```yaml
-power_unit: W
 losses:
-  bill: {column: power, norm: 1, weight: "Tariff [$/kWh]", signed: true}
+  cost: {column: power, norm: 1, weight: Price, signed: true}
 ```
 
-A signed row converts power to kW, so it is a rate in the tariff's money per hour: 1,000 W at
-$0.20/kWh costs 0.20 per hour, and an export earns it. The rate times the window's hours is the
-bill. `signed` takes norm 1, a weight and no map or target; a power mean above 1 has no sign to
-keep. A negative tariff is allowed in a norm-1 row, never under a higher root.
+Let `p` be the power signal, `w` the weight aligned to each interval and
+`dt` the step duration in hours. The report averages these values over windows.
 
-Training divides the loss by the magnitude of its first batch, or by 1 if that is zero, so a
-bill that starts negative, or a zone that starts in its band, still trains in the right direction.
+| Quantity per window | Calculation |
+|---|---|
+| Default norm-1 power term before gain | `mean(w × abs(p))` |
+| Signed norm-1 power term before gain | `mean(w × p)` |
+| `total_energy` | `sum(p) × dt` |
+| `weighted_energy["Price"]` | `sum(w × p) × dt` |
 
-The report keeps the objective apart from the bill. The objective table gives each term's test
-value: its mean window value on the test rollout, before its gain, with signed rows marked. `bill`
-integrates signed power in kW against each per-kWh weight over the same windows.
-A signed row's test value times the window's hours equals its bill. If a magnitude row
-names a different weight basis, the report retains native weighted energy and warns
-that it skipped the bill.
+The integral always retains the sign of the signal, even for a magnitude
+objective. A signed term's mean times the window duration equals the
+weighted integral. The objective gain only scales the term in the loss.
 
-The report also gives the lowest power and the share of steps below zero. For an
-import-only meter, a negative value is a surrogate error. Plots show each raw meter
-alongside the labelled aggregate (sum of `power_channels` or `power_metric`).
+For example, over one hour, 1 kW at $0.20/kWh gives $0.20. A meter reading
+of 1,000 W needs a matching price of $0.0002/Wh for that same result.
+Supplying 1,000 and 0.20 directly gives 200 regardless of the labels.
+The same calculation works for a flow in kg/h and a price per kg.
+
+`signed: true` takes a weighted `power` row with norm 1 and no target or map.
+A negative weight is valid for norm 1. Higher norms require nonnegative
+weights because they take a root. Training divides the loss by the magnitude
+of its first batch loss, or by 1 when that loss is zero.
+
+The report includes minimum power and the fraction of steps below zero.
+Plots show raw meters and the aggregate used by the objective. A custom
+hook can change the scale, so its trace carries no inferred unit.
 When a reference doubles as a band edge and a weight or power cap, plots
 and CSVs show both the endpoint band and the start-held reference.
 

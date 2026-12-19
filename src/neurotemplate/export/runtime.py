@@ -419,7 +419,6 @@ class _Planner:
         self.rtol, self.patience, self.max_iters = m["rtol"], m["patience"], m["max_iters"]
         self.umin, self.umax = torch.tensor(m["umin"]), torch.tensor(m["umax"])
         self.bounds, self.terms = m["control_bounds"], m["terms"]
-        self.kw_per_unit = m["kw_per_unit"]
         u_columns = set(spec["u_columns"])
         for t in self.terms:
             if t["map"] != "first_difference":
@@ -580,8 +579,6 @@ class _Planner:
             if weight is not None and term["map"] == "first_difference" and not lead:
                 weight = weight[:, 1:]
             signed = term.get("signed", False)
-            if signed:
-                h = h * self.kw_per_unit
             total = total + term["gain"] * _power_mean(torch, h, term["norm"], weight, signed)
         return total
 
