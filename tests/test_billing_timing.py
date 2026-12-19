@@ -21,7 +21,8 @@ from neurotemplate.control.pipeline import score_rollout
 from neurotemplate.control.windows import horizons
 from neurotemplate.export.runtime import _Planner
 from control_fixtures import (
-    BAND_GAINS, BAND_LOSSES, DIST, DX_P, FAN_P, LOW, SETPT, TARIFF, ZONE, full_setup,
+    BAND_GAINS, BAND_LOSSES, COMFORT_GAINS, COMFORT_LOSSES, DIST, DX_P, FAN_P,
+    HIGH, LOW, SETPT, TARIFF, ZONE, full_setup,
 )
 
 B = 1                                   # one window
@@ -96,7 +97,7 @@ def _runtime(s, data, hmax):
     planner.torch, planner.horizon, planner.hmax = torch, P, hmax
     block = _mpc_block(mpc, cfg, nm)
     planner.terms, planner.bounds = block["terms"], []
-    planner.version, planner.kw_per_unit = block["objective_version"], block["kw_per_unit"]
+    planner.kw_per_unit = block["kw_per_unit"]
     planner.umin, planner.umax = mpc.umin, mpc.umax
     hooks = load_control_hooks(cfg)
     if hasattr(hooks, "power_metric"):
@@ -115,17 +116,15 @@ def _runtime(s, data, hmax):
 # ── 05: a price applies over the step that starts at its row ─────────────
 
 
-@pytest.mark.parametrize("version", [2, 1])
-def test_a_single_load_pays_its_own_steps_price_in_every_path(tmp_path, version):
-    """A price changing every step and one load per scored step, including the first
-    and last: version 2 charges row hmax-1+k, version 1 (legacy) row hmax+k."""
-    s = _setup(tmp_path, objective_version=version)
+def test_a_single_load_pays_its_own_steps_price_in_every_path(tmp_path):
+    """A changing price and one load at each scored step, including first and last."""
+    s = _setup(tmp_path)
     P = s["cfg"].horizon_steps
     _, _, hmax = horizons(s["cfg"], s["sysid_cfg"])
     for k in range(P):
         data, _ = _data(s, tariff=lambda r: 0.1 * (r + 1),
                            fan=lambda r, k=k: 1000.0 if r == hmax + k else 0.0)
-        price = 0.1 * (hmax + k - (version == 2) + 1)
+        price = 0.1 * (hmax + k)
         assert _training(s, data) == pytest.approx(1000.0 * price / P, rel=1e-5)
         assert _runtime(s, data, hmax) == pytest.approx(1000.0 * price / P, rel=1e-5)
         report = _report(s, data)
@@ -169,16 +168,15 @@ def test_a_one_step_horizon_sums_one_sample(tmp_path):
     assert _report(s, data).weighted_energy[TARIFF] == pytest.approx(expected / 12, rel=1e-5)
 
 
-@pytest.mark.parametrize("term", ["comfort_upper", "cost"])
-def test_bands_and_a_constant_price_score_the_same_in_both_versions(tmp_path, term):
-    values = []
-    for version in (1, 2):
-        s = _setup(tmp_path, gains={"cost": 1.0, "comfort_upper": 1.0},
-                   objective_version=version)
-        data, hmax = _data(s, tariff=lambda r: 0.2, fan=lambda r: 100.0 * r)
-        data["yn"][:, hmax:, s["nm"]["Y"].index(ZONE)] = torch.linspace(24, 27, 6)
-        values.append(_training(s, data, term))
-    assert values[0] == pytest.approx(values[1], rel=1e-6) and values[0] > 0
+def test_endpoint_band_and_constant_price(tmp_path):
+    s = _setup(tmp_path, gains={"cost": 1.0, "comfort_upper": 1.0}, horizon="10m")
+    data, h = _data(s, tariff=lambda r: 0.2, fan=lambda r: 100.0)
+    data["yn"][0, h:, s["nm"]["Y"].index(ZONE)] = 26.0
+    columns = resolve_objective(s["cfg"], s["nm"]).r_columns
+    data["R"][0, h - 1:, columns.index(HIGH)] = torch.tensor([20.0, 26.0, 24.0])
+    assert _training(s, data, "comfort_upper") == pytest.approx(math.sqrt(2))
+    assert _training(s, data) == pytest.approx(20.0)
+    assert _runtime(s, data, h) == pytest.approx(20.0 + math.sqrt(2))
 
 
 # ── 07: signed net billing and units ─────────────────────────────────────
@@ -305,44 +303,44 @@ def test_a_weighted_difference_takes_each_moves_own_weight(tmp_path):
     assert _runtime(s, data, hmax) == pytest.approx(expected)
 
 
-def test_a_legacy_run_scores_the_within_window_difference(tmp_path):
-    s = _setup(tmp_path, losses=MOVES, gains={"du": 1.0}, horizon="10m", objective_version=1)
-    _, _, hmax = horizons(s["cfg"], s["sysid_cfg"])
-    data, _ = _data(s, u=lambda r: 1.0 if r >= hmax - 1 else 0.0)
-    assert _training(s, data, "du") == 0.0
-    assert _runtime(s, data, hmax) == 0.0
+@pytest.mark.parametrize("policy", ["mlp", "mpc"])
+@pytest.mark.parametrize("past", [None, 0])
+def test_movement_requires_history_of_that_command(policy, past):
+    from control_fixtures import make_control_cfg, make_nm_mapping
+    nm = make_nm_mapping()
+    nm["U"] = [SETPT, "Other"]
+    window = {ZONE: {"past": "15m"}, "Other": {"past": "5m"}}
+    if past is not None:
+        window[SETPT] = {"past": past}
+    cfg = make_control_cfg(policy=policy, policy_window=window)
+    with pytest.raises(ValueError, match="du.*Cooling Setpoint.*past.*5m"):
+        resolve_objective(cfg, nm)
+    window[SETPT] = {"past": "5m"}
+    del window["Other"]
+    resolve_objective(cfg, nm)
 
 
-def test_a_legacy_one_step_difference_is_refused_not_nan(tmp_path):
-    s = _setup(tmp_path, losses=MOVES, gains={"du": 1.0}, horizon="5m", objective_version=1)
-    with pytest.raises(ValueError, match="has no difference"):
-        build_control_loss(s["cfg"], s["sysid_cfg"], s["nm"])
-
-
-def test_version_2_keeps_a_command_of_history_even_when_nothing_else_needs_it():
-    from control_fixtures import make_control_cfg, make_sysid_cfg
+def test_movement_never_extends_the_window():
+    from control_fixtures import make_control_cfg, make_sysid_cfg, make_nm_mapping
     sysid = make_sysid_cfg(history_steps=1)
-    for version, losses, hmax in ((2, MOVES, 2), (1, MOVES, 1), (2, {}, 1)):
-        cfg = make_control_cfg(losses={**BAND_LOSSES, **losses} if losses else
-                               {k: v for k, v in BAND_LOSSES.items() if k != "du"},
-                               gains={k: 1.0 for k in ("comfort_lower", "comfort_upper",
-                                                      *losses)},
-                               objective_version=version, policy_window={})
-        assert horizons(cfg, sysid)[2] == hmax
+    cfg = make_control_cfg(policy_window={ZONE: {"past": 0}})
+    assert horizons(cfg, sysid) == (1, 1, 1)
+    with pytest.raises(ValueError, match="Movement penalty"):
+        build_control_loss(cfg, sysid, make_nm_mapping())
+    cfg.policy_window[SETPT] = {"past": "5m"}
+    assert horizons(cfg, sysid) == (1, 2, 2)
 
 
 def test_the_runtime_refuses_a_planner_without_the_last_command():
     with pytest.raises(ValueError, match="hmax must be at least 2"):
-        _check_runtime({"objective_version": 2, "hmax": 1, "horizon": 4})
-    with pytest.raises(ValueError, match="one-step horizon"):
-        _check_runtime({"objective_version": 1, "hmax": 4, "horizon": 1})
+        _check_runtime({"hmax": 1, "horizon": 4})
 
 
 def _check_runtime(m):
     """`_Planner.__init__`'s checks, on a spec that never reaches its model files."""
     spec = {"u_columns": [SETPT],
             "mpc": {"lr": 0.1, "rtol": 0.0, "patience": 1, "max_iters": 1, "umin": [0.0],
-                    "umax": [1.0], "control_bounds": [], "power": False,
+                    "umax": [1.0], "control_bounds": [], "power": False, "kw_per_unit": None,
                     "terms": [{"name": "du", "column": m.pop("column", SETPT),
                                "map": "first_difference", "target": m.pop("target", None)}], **m}}
     from pathlib import Path
@@ -351,7 +349,7 @@ def _check_runtime(m):
 
 def test_the_runtime_refuses_a_one_step_difference_of_anything_but_a_command():
     with pytest.raises(ValueError, match="one-step"):
-        _check_runtime({"objective_version": 2, "hmax": 4, "horizon": 1, "column": "power"})
+        _check_runtime({"hmax": 4, "horizon": 1, "column": "power"})
 
 
 # ── Review round: tariff basis, history, one-step reports, term values, plots ──
@@ -399,22 +397,17 @@ def test_a_power_difference_stays_within_the_window(tmp_path):
         build_control_loss(s["cfg"], s["sysid_cfg"], s["nm"])
 
 
-def _reference_trace(tmp_path, version):
-    """Astra's trace: previous U 0.25, then U [1, 0.5]; meters [1000, -2000] W; start
+def test_two_interval_bill_and_first_move(tmp_path):
+    """Trace: previous U 0.25, then U [1, 0.5]; meters [1000, -2000] W; start
     prices [0.10, 0.40] $/kWh and an end sentinel 0.20."""
     s = _setup(tmp_path, losses={**SIGNED, **MOVES}, gains={"cost": 1.0, "du": 1.0},
-               power_unit="W", horizon="10m", objective_version=version)
+               power_unit="W", horizon="10m")
     _, _, hmax = horizons(s["cfg"], s["sysid_cfg"])
     tariff = {hmax - 1: 0.10, hmax: 0.40, hmax + 1: 0.20}
     meters = {hmax: 1000.0, hmax + 1: -2000.0}
     commands = {hmax - 2: 0.25, hmax - 1: 1.0, hmax: 0.5}
     data, _ = _data(s, tariff=lambda r: tariff.get(r, 0.0), fan=lambda r: meters.get(r, 0.0),
                     u=lambda r: commands.get(r, 0.0))
-    return s, data, hmax
-
-
-def test_the_reference_trace_under_version_2(tmp_path):
-    s, data, hmax = _reference_trace(tmp_path, 2)
     assert _training(s, data) == pytest.approx(-0.35, rel=1e-5)
     assert _training(s, data, "du") == pytest.approx(0.625, rel=1e-5)
     assert _runtime(s, data, hmax) == pytest.approx(0.275, rel=1e-5)
@@ -423,15 +416,6 @@ def test_the_reference_trace_under_version_2(tmp_path):
     assert results.terms["cost"] * 2 / 12 == pytest.approx(results.energy.bill[TARIFF])
     assert results.terms["du"] == pytest.approx(0.625, rel=1e-5)
     assert results.mean_abs_du == pytest.approx(0.625, rel=1e-5)   # first move counted
-
-
-def test_the_reference_trace_under_version_1(tmp_path):
-    s, data, hmax = _reference_trace(tmp_path, 1)
-    assert _training(s, data) == pytest.approx(0.0, abs=1e-6)
-    assert _training(s, data, "du") == pytest.approx(0.5, rel=1e-5)
-    assert _runtime(s, data, hmax) == pytest.approx(0.5, rel=1e-5)
-    results = score_rollout(s["cfg"], s["sysid_cfg"], data, s["nm"], s["norm_stats"], 0.0)
-    assert results.mean_abs_du == pytest.approx(0.5, rel=1e-5)    # within the window
 
 
 def _plot(s, data, tmp_path):
@@ -455,9 +439,10 @@ def test_a_one_step_rollout_reports_and_plots(tmp_path):
 
 
 def test_one_command_with_nothing_before_it_reports_no_effort(tmp_path):
-    s = full_setup(losses={k: v for k, v in BAND_LOSSES.items() if k != "du"},
-                   gains={"comfort_lower": 1.0, "comfort_upper": 1.0}, horizon="5m",
-                   objective_version=1)
+    from control_fixtures import make_sysid_cfg
+    s = full_setup(losses=COMFORT_LOSSES, gains=COMFORT_GAINS, horizon="5m",
+                   policy_window={ZONE: {"past": 0}})
+    s["sysid_cfg"] = make_sysid_cfg(history_steps=1)
     data, _ = _data(s)
     results = score_rollout(s["cfg"], s["sysid_cfg"], data, s["nm"], s["norm_stats"], 0.0)
     assert results.mean_abs_du is None and results.actuation[0].mean_abs_du is None
@@ -499,7 +484,7 @@ def test_difference_of_a_tracking_error_stays_within_the_window(tmp_path, target
     with pytest.raises(ValueError, match="has no difference"):
         build_control_loss(s["cfg"], s["sysid_cfg"], s["nm"])
     with pytest.raises(ValueError, match="one-step"):
-        _check_runtime({"objective_version": 2, "hmax": 4, "horizon": 1, "target": target})
+        _check_runtime({"hmax": 4, "horizon": 1, "target": target})
 
 
 def test_term_metrics_without_a_meter(tmp_path):

@@ -4,7 +4,7 @@ Closed-loop training/eval data.
 A lean control-specific windower. Per window:
 
     H_sys  = sysid_cfg.history_steps  (frozen thermal model's history window)
-    H_ctrl = cfg.history_steps        (policy's deepest `past`, plus the current step)
+    H_ctrl = cfg.policy_window_rows  (policy's deepest `past`, plus the current step)
     Hmax   = max(H_sys, H_ctrl)
     P      = pure prediction length (`horizon` for train, `test_horizon` for eval)
     F      = the deepest `future` in policy_window (`forecast_tail`): every step's
@@ -66,12 +66,8 @@ def horizons(cfg, sysid_cfg) -> tuple[int, int, int]:
     """(H_sys, H_ctrl, Hmax). Seeding Hmax - 1 recorded commands is what lets
     a policy read `past` of them."""
     h_sys = sysid_cfg.history_steps
-    h_ctrl = cfg.history_steps
-    # A version-2 `first_difference` starts from the last applied command, which a
-    # window holds only from Hmax = 2 on.
-    differences = any(entry.get("map") == "first_difference" for entry in cfg.losses.values())
-    floor = 2 if differences and cfg.objective_version >= 2 else 1
-    return h_sys, h_ctrl, max(h_sys, h_ctrl, floor)
+    h_ctrl = cfg.policy_window_rows
+    return h_sys, h_ctrl, max(h_sys, h_ctrl)
 
 
 @beartype
@@ -88,7 +84,7 @@ def scored_steps(key: str, hmax: int, held: bool = False, lead: int = 0) -> slic
 
     D, t and R hold hmax + P rows after the rollout (`ForecastSystem`), so a held
     slice stops one row short of their end. `lead` prepends that many earlier rows,
-    the value a version-2 `first_difference` starts from.
+    the previous command for a movement penalty.
     Works on tensors and on neuromancer variables alike.
     """
     start, end = (hmax - 1, None) if key == "U" else (hmax - 1, -1) if held else (hmax, None)
@@ -102,21 +98,20 @@ def scored_series(objective: Objective, name: str, data: dict, hmax: int,
                   nm_mapping: dict[str, list[str]], held: bool = False,
                   lead: int = 0) -> torch.Tensor:
     """One named Y, U, D or reference column over the scored horizon, [b, P + lead].
-    `held` reads a D or reference column at each step's start, in version 2 only."""
+    `held` reads a D or reference column at each step's start."""
     role = objective.roles[name]
     key = ROLE_KEYS[role]
     j = objective.columns_of(role, nm_mapping).index(name)
-    held = held and objective.version >= 2
     return data[key][:, scored_steps(key, hmax, held, lead), j]
 
 
 @beartype
-def power_inputs(data: dict, hmax: int, version: int) -> tuple:
+def power_inputs(data: dict, hmax: int) -> tuple:
     """(yn, U, D) over the scored horizon, as a power hook reads them: the meter at
-    each step's end, the command and (version 2) the disturbances held over it."""
+    each step's end, the command and the disturbances held over it."""
     return (data["yn"][:, scored_steps("yn", hmax), :],
             data["U"][:, scored_steps("U", hmax), :],
-            data["D"][:, scored_steps("D", hmax, held=version >= 2), :])
+            data["D"][:, scored_steps("D", hmax, held=True), :])
 
 
 def _with_draw(path: str, records: list[DataFrame]) -> DataFrame:

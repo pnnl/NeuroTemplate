@@ -27,8 +27,8 @@ from neurotemplate.nm.problem import Problem
 from neurotemplate.nm.loss import Loss, PenaltyLoss
 
 from neurotemplate.control.losses import (
-    POWER, LossTerm, apply_map, check_difference_horizon, differences_from_applied,
-    resolve_objective, window_power_mean,
+    POWER, LossTerm, apply_map, check_command_history, check_difference_horizon,
+    differences_from_applied, resolve_objective, window_power_mean,
 )
 from neurotemplate.control.windows import horizons, power_inputs, scored_series
 from neurotemplate.modeling.dynamics import make_reset_init
@@ -174,6 +174,8 @@ def _term_values(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
     objective = resolve_objective(cfg, nm_mapping)
     _, _, hmax = horizons(cfg, sysid_cfg)
     keys = ["yn", "U", "D"] + (["R"] if objective.r_columns else [])
+    if not cfg.policy_window:
+        check_command_history(objective, cfg)
     check_difference_horizon(objective, cfg.horizon_steps, "horizon")
     if cfg.test_horizon is not None:
         check_difference_horizon(objective, cfg.test_horizon_steps, "test horizon")
@@ -191,7 +193,7 @@ def _term_values(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
     def series(name: str, data: dict, held: bool, lead: int = 0) -> torch.Tensor:
         """`name` over the scored horizon, [batch, P + lead]."""
         if name == POWER:
-            return power(*power_inputs(data, hmax, objective.version))
+            return power(*power_inputs(data, hmax))
         return scored_series(objective, name, data, hmax, nm_mapping, held, lead)
 
     def term_value(term: LossTerm, data: dict) -> torch.Tensor:
@@ -210,8 +212,8 @@ def _term_values(cfg, sysid_cfg, nm_mapping: dict[str, list[str]]):
         h = apply_map(h, term.map)
         if h.shape[1] == 0:
             raise ValueError(f"losses[{term.name!r}] is a `first_difference` over one step, "
-                             "which has no difference: only a plain command in objective_version "
-                             "2 is differenced against the last one applied.")
+                             "which has no difference: only a plain command is "
+                             "differenced against the last one applied.")
         weight = None
         if term.weight is not None:
             weight = series(term.weight, data, held=True)

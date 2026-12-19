@@ -79,6 +79,8 @@ class ControlConfig(TimedWindows):
     # `stride` thins its future to every so many steps: `{past: 0, future: 6h, stride:
     # 45m}` reads now and 8 rows ahead; with none, every row. See
     # control.policy.build_policy. A trained policy's package takes only what is listed.
+    # A command with a `first_difference` penalty needs at least one step of `past`
+    # on that command. History on other columns does not count.
     # Empty: the regulated outputs and the D columns 3 steps back, the last command,
     # and each D and reference column a horizon ahead.
     policy_window: dict[str, dict[str, Time]] = field(default_factory=dict)
@@ -93,11 +95,6 @@ class ControlConfig(TimedWindows):
     # with --set without restating the table.
     losses: dict[str, dict] = field(default_factory=dict)
     gains: dict[str, float] = field(default_factory=dict)
-    # Which timing rule the objective follows (`nt docs control`, "When each
-    # column applies"). 2: a price is held over the step starting at its row, and a
-    # `first_difference` charges the first command against the last one applied. 1:
-    # the rule before versioning, which every run logged without this key reloads as.
-    objective_version: int = 2
     # The unit `power` is in, W, kW or MW: what converts it to a tariff's kWh for a
     # `signed` term and the reported bill. null: undeclared, and nothing is converted.
     power_unit: Optional[str] = None
@@ -283,7 +280,7 @@ class ControlConfig(TimedWindows):
         if strides and self.policy == "mpc":
             raise ValueError(f"policy: mpc plans over every row of its forecasts, so a "
                              f"`stride` would be ignored; drop it from {sorted(strides)}.")
-        warn_deep_window("the policy's history_steps", self.history_steps)
+        warn_deep_window("the policy window (rows including the current row)", self.policy_window_rows)
 
     @property
     def window_steps(self) -> dict[str, dict[str, int]]:
@@ -294,10 +291,10 @@ class ControlConfig(TimedWindows):
                 for column, entry in self.policy_window.items()}
 
     @property
-    def history_steps(self) -> int:
+    def policy_window_rows(self) -> int:
         """The policy's window depth: its deepest `past`, plus the current
         step. The closed loop seeds at least this many steps."""
-        return max((entry["past"] for entry in self.window_steps.values()), default=-1) + 1
+        return max((entry["past"] for entry in self.window_steps.values()), default=0) + 1
 
     def asdict(self) -> dict:
         return asdict(self)

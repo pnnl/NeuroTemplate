@@ -28,12 +28,9 @@ optional), then the `map`, then the `norm` — the power mean
     tariff. It converts the meter to kW (`power_unit`), so the term is a rate in the
     tariff's money per hour, and the rate times the window's hours is its bill.
 
-Timing (`objective_version`, see `windows.scored_steps`): in version 2 a term reads
-a Y column at the end of each scored step, and the commands, a price, a cap and any
-other D or reference column held over it, from the row the step starts at. A column
-compared with a Y target (a comfort band) is read at the end, like the target.
-Version 1, every run logged before versioning, read D and reference columns at the
-end, so each step was priced at the next step's price.
+For the transition k to k+1, read commands, prices, caps and disturbances
+at k. Read outputs, meters and bands on those outputs at k+1. A command
+difference starts from the actual command at k-1 (see `windows.scored_steps`).
 
 Every name resolves to one role, in this order: the reserved `power` (the
 `power_metric` hook's output), a Y, U or D column of the surrogate, and
@@ -61,6 +58,7 @@ from typing import Optional
 
 import torch
 
+from neurotemplate.common.config import steps_as_time, time_steps
 from neurotemplate.common.data_utils import NormStats, parse_column_unit
 
 from neurotemplate._typing import beartype
@@ -69,10 +67,6 @@ from neurotemplate._typing import beartype
 POWER = "power"
 MAPS = ("relu", "nrelu", "first_difference")
 ENTRY_KEYS = {"column", "target", "map", "norm", "weight", "signed"}
-#: `objective_version`: 1 read every D and reference column at a step's end and
-#: differenced commands within the window; 2 reads held signals at the step's start
-#: and differences the first command against the last one applied.
-OBJECTIVE_VERSIONS = (1, 2)
 #: Each `power_unit` as kW, the basis of a tariff in money per kWh.
 KW_PER_UNIT = {"W": 1e-3, "kW": 1.0, "MW": 1e3}
 #: A term's output key is `<name>_loss`; PenaltyLoss already writes these two.
@@ -120,7 +114,6 @@ class Objective:
     r_columns: list[str]       # sorted, so YAML order never moves a policy input
     bound_to: dict[str, str]   # reference column -> the Y column whose stats it takes
     bands: list[Band]          # in nm_mapping["Y"] order
-    version: int = 2           # `objective_version`
     kw_per_unit: Optional[float] = None   # `power_unit` as kW; None: undeclared
 
     @property
@@ -277,9 +270,6 @@ def resolve_objective(cfg, nm_mapping: dict[str, list[str]]) -> Objective:
     _require(not stray, f"reference_scale names {stray}, which are not "
              f"reference columns of the objective ({r_columns}).")
 
-    _require(cfg.objective_version in OBJECTIVE_VERSIONS,
-             f"objective_version must be one of {list(OBJECTIVE_VERSIONS)}; got "
-             f"{cfg.objective_version!r}.")
     _require(cfg.power_unit is None or cfg.power_unit in KW_PER_UNIT,
              f"power_unit must be one of {list(KW_PER_UNIT)} or null; got {cfg.power_unit!r}.")
     signed = [t.name for t in terms if t.signed]
@@ -291,10 +281,13 @@ def resolve_objective(cfg, nm_mapping: dict[str, list[str]]) -> Objective:
                  f"losses[{term.name!r}] bills against {term.weight!r}, whose unit "
                  f"{parse_column_unit(term.weight)!r} is not per kWh: a signed bill converts "
                  "power to kW. Rescale the tariff to per kWh in your prep script.")
-    return Objective(terms=terms, roles=roles, r_columns=r_columns,
-                     bound_to=bound_to, bands=_bands(terms, nm_mapping),
-                     version=cfg.objective_version,
-                     kw_per_unit=None if cfg.power_unit is None else KW_PER_UNIT[cfg.power_unit])
+    objective = Objective(terms=terms, roles=roles, r_columns=r_columns,
+                          bound_to=bound_to, bands=_bands(terms, nm_mapping),
+                          kw_per_unit=None if cfg.power_unit is None else KW_PER_UNIT[cfg.power_unit])
+    # The first resolution discovers the columns used to build the default window.
+    if cfg.policy_window:
+        check_command_history(objective, cfg)
+    return objective
 
 
 def per_kwh(weight: str) -> bool:
@@ -304,10 +297,22 @@ def per_kwh(weight: str) -> bool:
 
 
 def differences_from_applied(term: LossTerm, objective: Objective) -> bool:
-    """Version 2 charges a command's first move against the last one applied. Any
-    other `first_difference` (an output, a disturbance, `power`) stays within the window."""
-    return (term.map == "first_difference" and objective.version >= 2
-            and term.target is None and objective.roles[term.column] == "U")
+    """Only a plain command difference starts from the last applied command."""
+    return (term.map == "first_difference" and term.target is None
+            and objective.roles[term.column] == "U")
+
+
+def check_command_history(objective: Objective, cfg) -> None:
+    for term in objective.terms:
+        if not differences_from_applied(term, objective):
+            continue
+        key = f"policy_window[{term.column!r}].past"
+        past = cfg.policy_window.get(term.column, {}).get("past", 0)
+        if time_steps(past, cfg.steps_per_hour, key) < 1:
+            raise ValueError(
+                f"Movement penalty {term.name!r} needs the previous applied command "
+                f"{term.column!r}. Set {key} to at least "
+                f"{steps_as_time(1, cfg.steps_per_hour)} (one step).")
 
 
 def check_difference_horizon(objective: Objective, steps: int, label: str) -> None:
@@ -317,7 +322,7 @@ def check_difference_horizon(objective: Objective, steps: int, label: str) -> No
                 and not differences_from_applied(term, objective):
             raise ValueError(
                 f"losses[{term.name!r}] is a `first_difference` over a {steps}-step {label}, "
-                "which has no difference: only a plain command in objective_version 2 is "
+                "which has no difference: only a plain command is "
                 "differenced against the last one applied. Lengthen the horizon.")
 
 

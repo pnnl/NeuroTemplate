@@ -16,7 +16,8 @@ without the plant, such as weather or schedules, since a policy is later fed
 that ends at t (a meter). `U` and `D` at row t are held over the step that
 starts at t, `[t, t+1)`: the command applied, the weather in force. The
 library assumes this and never shifts a column; a column recorded the other
-way is shifted in your prep script.
+way is shifted in your prep script. See [interval timing](CONTROL.md#interval-timing)
+for prices, meters, comfort bands and the first command.
 
 ## What you provide
 

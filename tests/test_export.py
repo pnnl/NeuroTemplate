@@ -41,6 +41,7 @@ import pandas as pd
 import pytest
 import torch
 
+from control_fixtures import COMFORT_GAINS, COMFORT_LOSSES
 from neurotemplate.export import dynamics as export_dynamics
 from neurotemplate.export.graphs import Step
 from neurotemplate.export.dynamics import export_model
@@ -268,6 +269,7 @@ def _priced(d_future: int, **overrides):
 
 
 @pytest.mark.parametrize("overrides, graph_format", [
+    ({"u_past": 0, "losses": COMFORT_LOSSES, "gains": COMFORT_GAINS}, "onnx"),
     # Plain policy: its D window runs past the present (preview), it reads
     # the last two commands, and every key has several columns, so a wrong
     # window layout shows up.
@@ -276,7 +278,7 @@ def _priced(d_future: int, **overrides):
     # tariff it previews.
     (_priced(1, control_bounds={"Zone Cooling Setpoint [°C]": ["Comfort Low [°C]",
                                                                "Comfort High [°C]"]}), "onnx"),
-], ids=["plain, torch", "per-step bounds, priced, onnx"])
+], ids=["no command history", "plain, torch", "per-step bounds, priced, onnx"])
 def test_trained_policy_exports_as_the_trained_policy(tmp_path, overrides, graph_format):
     from control_fixtures import full_setup
     from neurotemplate.control.closed_loop import build_closed_loop
@@ -300,12 +302,12 @@ def test_trained_policy_exports_as_the_trained_policy(tmp_path, overrides, graph
     # The reference columns are named inputs, in the order the policy reads
     # them; the past commands are `u_history`, ending the step before the current one.
     spec = json.loads((result.out_dir / "policy" / "policy.json").read_text())
-    reads_u = "u_past" in overrides
-    assert list(spec["inputs"]) == ["y"] + (["u_history"] if reads_u else []) + ["d", "r"]
+    past = overrides.get("u_past", 1)
+    assert list(spec["inputs"]) == ["y"] + (["u_history"] if past else []) + ["d", "r"]
     assert spec["inputs"]["r"]["columns"] == resolve_objective(cfg, nm).r_columns
-    if reads_u:
+    if past:
         history = spec["inputs"]["u_history"]
-        assert history["steps"] == history["current_row"] == 2
+        assert history["steps"] == history["current_row"] == past
 
     # The graph's physical windows are the closed loop's own windows: the
     # wrapper around the trained net must issue the net's own commands.

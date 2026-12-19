@@ -419,15 +419,14 @@ class _Planner:
         self.rtol, self.patience, self.max_iters = m["rtol"], m["patience"], m["max_iters"]
         self.umin, self.umax = torch.tensor(m["umin"]), torch.tensor(m["umax"])
         self.bounds, self.terms = m["control_bounds"], m["terms"]
-        # Packages exported before versioning planned on version 1's timing.
-        self.version, self.kw_per_unit = m.get("objective_version", 1), m.get("kw_per_unit")
+        self.kw_per_unit = m["kw_per_unit"]
         u_columns = set(spec["u_columns"])
         for t in self.terms:
             if t["map"] != "first_difference":
                 continue
             if self._from_applied(t, t["column"] in u_columns):
                 if self.hmax < 2:
-                    raise ValueError("a version-2 first_difference of a command needs the "
+                    raise ValueError("a first_difference of a command needs the "
                                      "last applied command: hmax must be at least 2.")
             elif self.horizon < 2:
                 raise ValueError(f"the first_difference {t['name']!r} over a one-step "
@@ -499,11 +498,11 @@ class _Planner:
             u = self._commands(best_share, r)
         return u[:, 0].numpy(), best_share
 
-    def _from_applied(self, term: dict, is_command: bool) -> bool:
-        """Version 2 differences a command from the last one applied
+    @staticmethod
+    def _from_applied(term: dict, is_command: bool) -> bool:
+        """Difference a command from the last one applied
         (`control.losses.differences_from_applied`)."""
-        return (term["map"] == "first_difference" and self.version >= 2
-                and is_command and term["target"] is None)
+        return term["map"] == "first_difference" and is_command and term["target"] is None
 
     def _commands(self, share, r):
         """The plan's commands, [batch, horizon, nu], inside every bound."""
@@ -545,12 +544,12 @@ class _Planner:
 
     def _objective(self, share, y, applied, d, r):
         """The run's objective per window, [batch], timed as training times it
-        (`control.windows.scored_steps`): outputs at each step's end; commands and, in
-        version 2, held signals from its start; bands at the end, like their target."""
+        (`control.windows.scored_steps`): outputs at each step's end; commands and
+        held signals from its start; bands at the end, like their target."""
         torch, hmax, horizon = self.torch, self.hmax, self.horizon
         u = self._commands(share, r)
         outputs = self._rollout(u, y, applied, d)
-        held_start = hmax - 1 if self.version >= 2 else hmax
+        held_start = hmax - 1
 
         def named(name, held, lead=False):
             if name == "power":

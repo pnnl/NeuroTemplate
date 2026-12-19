@@ -53,7 +53,9 @@ dev_stride: null
 # forecast's `stride` thins its future to every so many steps:
 # `{past: 0, future: 6h, stride: 45m}` reads now and 8 rows ahead; with none,
 # every row. See control.policy.build_policy. A trained policy's package takes
-# only what is listed.
+# only what is listed. A command with a `first_difference` penalty needs at
+# least one step of `past` on that command. History on other columns does not
+# count.
 # Empty: the regulated outputs and the D columns 3 steps back, the last command,
 # and each D and reference column a horizon ahead.
 policy_window: {}
@@ -68,12 +70,6 @@ policy_window: {}
 # --set without restating the table.
 losses: {}
 gains: {}
-# Which timing rule the objective follows (`nt docs control`, "When each column
-# applies"). 2: a price is held over the step starting at its row, and a
-# `first_difference` charges the first command against the last one applied. 1:
-# the rule before versioning, which every run logged without this key reloads
-# as.
-objective_version: 2
 # The unit `power` is in, W, kW or MW: what converts it to a tariff's kWh for a
 # `signed` term and the reported bill.
 # null: undeclared, and nothing is converted.

@@ -366,7 +366,6 @@ def _mpc_block(mpc: MPC, cfg, nm_mapping: dict[str, list[str]]) -> dict:
                    "norm": t.norm, "weight": t.weight, "gain": t.gain, "signed": t.signed}
                   for t in objective.terms],
         "power": objective.reads_power,
-        "objective_version": objective.version,
         "kw_per_unit": objective.kw_per_unit,
     }
 

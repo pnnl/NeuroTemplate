@@ -10,7 +10,9 @@ from neurotemplate.control.windows import (
     build_window_dict, build_loaders, horizons, scored_steps,
 )
 from neurotemplate.control.policy import build_policy
-from neurotemplate.control.closed_loop import build_closed_loop, build_control_loss, build_problem
+from neurotemplate.control.closed_loop import (
+    build_closed_loop, build_control_loss, build_problem, build_term_values,
+)
 from control_fixtures import (
     ZONE, SETPT, DIST, Y_COLS,
     full_setup, make_frozen_dynamics, make_norm_stats, make_sysid_cfg,
@@ -22,7 +24,7 @@ def _windows(s, cfg=None, sysid_cfg=None):
     cfg = cfg or s["cfg"]
     return build_window_dict(
         s["frame"], cfg, sysid_cfg or s["sysid_cfg"], s["nm"],
-        P=cfg.horizon_steps, stride=cfg.history_steps,
+        P=cfg.horizon_steps, stride=cfg.policy_window_rows,
     )
 
 
@@ -43,6 +45,25 @@ def test_the_first_prediction_already_responds_to_the_policy():
 
     grads = [p.grad for p in policy.callable.parameters() if p.requires_grad]
     assert any(g is not None and g.abs().sum() > 0 for g in grads)
+
+
+def test_each_window_prices_its_first_action_from_its_own_recorded_command():
+    s = full_setup(horizon="5m", policy_window={ZONE: {"past": 0}, SETPT: {"past": "5m"}})
+    cfg, nm = s["cfg"], s["nm"]
+    sysid = make_sysid_cfg(history_steps=1)
+    _, plant = make_frozen_dynamics(sysid, nm, make_norm_stats(s["plant"]))
+    policy = build_policy(cfg, sysid, nm, s["norm_stats"])
+    loop = build_closed_loop(plant, policy, cfg, sysid)
+    # One prior command per window. The first scored action follows it immediately.
+    frame = s["frame"].iloc[:4].copy()
+    frame[SETPT] = [20.0, 21.0, 22.0, 23.0]
+    batch = build_window_dict(frame, cfg, sysid, nm, P=1, stride=1)
+    assert batch["U"].shape == (2, 1, 1)
+    out = loop(batch)
+    previous = torch.tensor([20.0, 21.0])
+    assert torch.equal(out["U"][:, 0, 0], previous)
+    terms = build_term_values(cfg, sysid, nm)(out)
+    torch.testing.assert_close(terms["du"], (out["U"][:, 1, 0] - previous).abs())
 
 
 def test_gradients_only_reach_policy():

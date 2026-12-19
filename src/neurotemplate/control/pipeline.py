@@ -62,7 +62,6 @@ class ControlResults:
     response: list[JumpResponse]       # reaction to band jumps
     energy: Optional[EnergyMetrics]    # None if power_metric not implemented
     eval_time_s: float
-    objective_version: int = 2         # the timing rule the scores were taken under
     # Each term's mean window value on this rollout, before its gain: a signed row in
     # the tariff's money per hour, any other in its operand's physical units.
     terms: dict[str, float] = field(default_factory=dict)
@@ -221,10 +220,10 @@ def score_rollout(
 
     u_cols = nm_mapping["U"]
     U = out["U"][:, scored_steps("U", hmax), :]
-    # Version 2 measures the first move from the command applied before the window,
+    # Measure the first move from the command applied before the window,
     # as the objective does, whenever the window holds one.
     previous = (out["U"][:, scored_steps("U", hmax, lead=1), :][:, :1]
-                if objective.version >= 2 and hmax >= 2 else None)
+                if hmax >= 2 else None)
     moves = U if previous is None else torch.cat([previous, U], dim=1)
     mean_abs_du = ((moves[:, 1:] - moves[:, :-1]).abs().mean().item()
                    if moves.shape[1] > 1 else None)
@@ -240,7 +239,7 @@ def score_rollout(
     energy = None
     power_signal = power_term(cfg, nm_mapping)
     if power_signal is not None:
-        power = power_signal(*power_inputs(out, hmax, objective.version))
+        power = power_signal(*power_inputs(out, hmax))
         # Each weight a power term carries (a tariff, a carbon series), held over
         # the step it prices, as the objective reads it.
         weights = {
@@ -260,7 +259,6 @@ def score_rollout(
         response=response,
         energy=energy,
         eval_time_s=eval_time_s,
-        objective_version=objective.version,
         terms={name: float(value.detach().mean())
                for name, value in build_term_values(cfg, sysid_cfg, nm_mapping)(out).items()},
     )
@@ -285,7 +283,6 @@ def _flat_control_metrics(results: ControlResults) -> dict:
     flat = {
         f"{prefix}_violation_rate": results.comfort_violation_rate,
         f"{prefix}_mean_exceedance": results.comfort_mean_exceedance,
-        f"{prefix}_objective_version": results.objective_version,
     }
     if results.mean_abs_du is not None:
         flat[f"{prefix}_mean_abs_du"] = results.mean_abs_du
@@ -327,7 +324,6 @@ def _control_metrics_dict(results: ControlResults) -> dict:
         "violation_rate": results.comfort_violation_rate,
         "mean_exceedance": results.comfort_mean_exceedance,
         "mean_abs_du": results.mean_abs_du,
-        "objective_version": results.objective_version,
         "terms": results.terms,
         "comfort": comfort_to_dict(results.comfort),
         "actuation": actuation_to_dict(results.actuation),
@@ -378,10 +374,9 @@ def plot_closed_loop(
     # which columns are interesting.
     d_cols, y_cols = nm_mapping["D"], nm_mapping["Y"]
     # Step k is drawn as the transition it scores: the outputs and meters at its
-    # end, the commands and held signals (version 2) from its start.
-    held = objective.version >= 2
+    # end, the commands and held signals from its start.
     context = {
-        name: out["D"][:, scored_steps("D", hmax, held), d_cols.index(name)].cpu()
+        name: out["D"][:, scored_steps("D", hmax, held=True), d_cols.index(name)].cpu()
         for name in getattr(hooks, "plot_context_channels", lambda nm: [])(nm_mapping)
     }
     # Raw meters, an export below zero, beside the aggregate the objective prices.
@@ -395,7 +390,7 @@ def plot_closed_loop(
         meter_units = {parse_column_unit(name) for name in power}
         unit = cfg.power_unit or (meter_units.pop() if len(meter_units) == 1 else None)
         label = f"power ({how})" + ("" if unit is None else f" [{unit}]")
-        power[label] = power_signal(*power_inputs(out, hmax, objective.version)).detach().cpu()
+        power[label] = power_signal(*power_inputs(out, hmax)).detach().cpu()
 
     # A band edge can also price or cap the interval starting at the same row.
     edges = {name for b in objective.bands for name in (b.lower, b.upper)}
@@ -403,7 +398,7 @@ def plot_closed_loop(
     interval.update(t.column for t in objective.terms if t.target == POWER)
     traces = {}
     for name in objective.r_columns:
-        if name in edges and not (held and name in interval):
+        if name in edges and name not in interval:
             continue
         label = f"{name} (start-held)" if name in edges else name
         traces[label] = scored_series(objective, name, out, hmax, nm_mapping, held=True).cpu()

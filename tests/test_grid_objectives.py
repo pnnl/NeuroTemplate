@@ -39,7 +39,7 @@ def _rolled_out(s):
     policy = build_policy(cfg, sysid_cfg, nm, ns)
     cl = build_closed_loop(s["dyn_node"], policy, cfg, sysid_cfg)
     data = build_window_dict(s["frame"], cfg, sysid_cfg, nm,
-                             P=cfg.horizon_steps, stride=cfg.history_steps)
+                             P=cfg.horizon_steps, stride=cfg.policy_window_rows)
     return cl(data)
 
 
@@ -52,7 +52,7 @@ def _power_of(s, out):
     """The scored-horizon power the loss terms all read."""
     import nt_control as hooks
     _, _, hmax = horizons(s["cfg"], s["sysid_cfg"])
-    return hooks.power_metric(*power_inputs(out, hmax, s["cfg"].objective_version), s["nm"])
+    return hooks.power_metric(*power_inputs(out, hmax), s["nm"])
 
 
 def _tariff_index(s):
@@ -101,7 +101,7 @@ def test_every_power_term_reaches_the_policy_parameters(name):
     problem = build_problem(build_closed_loop(s["dyn_node"], policy, cfg, sysid_cfg),
                             build_control_loss(cfg, sysid_cfg, nm))
     data = build_window_dict(s["frame"], cfg, sysid_cfg, nm,
-                             P=cfg.horizon_steps, stride=cfg.history_steps)
+                             P=cfg.horizon_steps, stride=cfg.policy_window_rows)
     out = problem({**data, "name": "train"})
     params = [p for p in policy.parameters() if p.requires_grad]
     grads = torch.autograd.grad(out[f"train_{name}_loss"], params,

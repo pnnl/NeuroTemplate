@@ -182,7 +182,7 @@ def _objective_section(cfg, sysid_cfg, objective: Objective,
     after = {} if trained is None else {t.name.removesuffix("_loss"): t for t in trained.terms}
     when = "before training" if trains else "through the controller"
     body = [
-        f"History H_sys={h_sys}, H_ctrl={h_ctrl} steps; horizon {cfg.horizon}, "
+        f"Window rows including the current row: model {h_sys}, policy {h_ctrl}. Horizon {cfg.horizon}, "
         f"test horizon {cfg.test_horizon}. Regulated: {_names(objective.regulated)}. "
         "Each term is `gain · power-mean(map(operand))` per window, in physical units; "
         f"its share of the objective is measured on one batch {when}"
@@ -235,8 +235,6 @@ def _comfort_section(results) -> str:
     effort = ("n/a (one command and no earlier one to move from)"
               if results.mean_abs_du is None else f"{results.mean_abs_du:.4g}")
     body.append(f"\n- Effort: mean |ΔU| {effort} over every command.")
-    body.append(f"- Objective version {results.objective_version} (`nt docs control`, "
-                "\"When each column applies\").")
     e = results.energy
     if e is None:
         body.append("- Energy: n/a (no `power_metric`).")

@@ -14,6 +14,63 @@ scores for a policy are facts about the surrogate. Judge controllers
 against each other on the same surrogate, and judge the winner on the plant.
 A user who wants to compare to a rule can do that themselves.
 
+## Interval timing
+
+Training, scoring, plots and exported MPC use the same interval. A command at
+row `k` drives the transition to row `k+1`. For a five-minute step starting at 13:00:
+
+| Row | What it supplies |
+|---|---|
+| 12:55 (`k−1`) | Last applied command, used to price the first move |
+| 13:00 (`k`) | New command, disturbances, price or other weight, and power cap for 13:00–13:05 |
+| 13:05 (`k+1`) | Meter reading for the completed interval, resulting temperature and its comfort limits |
+
+For example, a 12 kW average reading at 13:05 covers 1 kWh. At $0.10/kWh
+at 13:00 the interval costs $0.10, even if the price jumps at 13:05.
+A power hook receives the endpoint outputs and the starting commands and
+disturbances. A reference used as both a band and a weight is read at each
+role's time. The trajectory CSV timestamps each transition at its end.
+
+Prepare the data once per file. If a tariff is stamped at the end, move its
+values one row earlier. If a meter is stamped at the start, move its values
+one row later. Drop incomplete boundary rows. The library assumes this
+alignment. Forecast visibility still follows `policy_window`.
+
+## First moves and command history
+
+A `first_difference` on a command requires at least one step of `past` for
+**that command**. At five-minute cadence this policy reads only the current
+temperature and the last applied setpoint:
+
+```yaml
+policy_window:
+  "Zone Temperature": {past: 0}
+  "Cooling Setpoint": {past: 5m}
+```
+
+The default window includes the previous command for every actuator. With a
+custom window, omitting a penalized command or giving it `past: 0` is an error.
+History on a different signal or in the surrogate cannot satisfy the requirement.
+The objective never expands the window. If a controller cannot observe a
+command's history, remove its movement term.
+
+Each sampled DPC window starts with its own recorded commands. The first
+policy action is compared with the last recorded action in that window.
+Later actions are compared with the preceding applied action. MPC repeats
+this calculation at each solve. At deployment, supply actual commands in
+`u_history`, including any overrides. At a fresh start, collect the required
+history before the first call.
+
+With previous command 0 and actions [1, 1], the changes are [1, 0]. The
+unweighted norm-1 mean is 0.5. P commands give P changes, including when
+P is one. A weight on each change comes from the new action's row.
+A difference of a tracking error (`column − target`), output, disturbance
+or `power` uses the P − 1 changes inside the window and requires P ≥ 2.
+
+**Existing projects.** Remove the old objective version setting from configs.
+Recompute historical scores that used endpoint tariffs or skipped the first
+move. Retrain affected policies and regenerate exports before comparing runs.
+
 ## What you provide
 
 An objective, in `control_configs/custom.yaml`, run with `nt control train --config custom`.
@@ -54,43 +111,6 @@ record. The objective just names it. The policy reads it if its window lists it;
 never does. Dividing it for the policy is by its target's stats if it bounds a Y column, and
 otherwise by `reference_scale`, set from its largest magnitude and printed unless you set it.
 
-## When each column applies: `objective_version`
-
-Scored step k is the interval from row `t` to row `t + 1`. The objective, the report, the
-plots and an exported MPC all read it the same way:
-
-| Read at the step's start, row `t` | Read at its end, row `t + 1` |
-|---|---|
-| the command `U`, a price or any `weight`, a cap on `power`, the `D` a power hook reads | `Y`: temperatures and meters; a band compared with a `Y` target |
-
-A tariff is **start-held**: the price in row `t` is what energy costs over `[t, t + 1)`,
-and the meter at row `t + 1` measured that energy. A price recorded at the end of its
-interval is shifted back one row in your prep script, once. A forecast's `future` is
-unchanged: the policy sees the same rows it saw before.
-
-A `first_difference` of a command charges the first planned command against the last one
-applied, so P commands give P differences and the mean divides by P. MPC applies only that
-first move, and it is now the move it pays for. A run whose objective has a difference keeps
-one applied command in its window (`hmax` is at least 2), and a rollout or an exported
-planner's `u_history` without it is refused. The report's effort (`mean |ΔU|`) counts
-the first move the same way and reads n/a for a single command with no earlier one.
-
-A difference of a tracking error (`column − target`), output, disturbance or `power`
-uses only the P − 1 changes inside the window. These terms require at least two steps.
-Training and planning reject shorter horizons.
-
-`objective_version: 2` (the default) is this rule. `1` is the rule before versioning: each
-`D` and reference column was read at the end of the step, so a step was priced at the
-**next** step's price, and a difference was taken only inside the window (P − 1 of them, none
-over a one-step horizon, which version 1 now refuses). The version is logged with the run and
-written into an exported MPC's `policy.json`. A run or package recorded before versioning
-reloads as version 1 and scores as it did.
-
-**What to rerun.** A run with a time-varying tariff or weight, or a `first_difference` term,
-scored its cost on version 1. Report its cost again under version 2 to compare it with new
-runs; retrain or re-export it for its policy to follow the corrected price timing. Bands, and
-a constant price, score the same in both versions.
-
 ## Signed power and units: `power_unit`, `signed`
 
 `power` is in the units of your meters or `power_metric`; declare them with `power_unit`
@@ -127,7 +147,7 @@ that it skipped the bill.
 The report also gives the lowest power and the share of steps below zero. For an
 import-only meter, a negative value is a surrogate error. Plots show each raw meter
 alongside the labelled aggregate (sum of `power_channels` or `power_metric`).
-When a reference doubles as a band edge and a weight or power cap, version 2 plots
+When a reference doubles as a band edge and a weight or power cap, plots
 and CSVs show both the endpoint band and the start-held reference.
 
 ## What the policy reads: `policy_window`
