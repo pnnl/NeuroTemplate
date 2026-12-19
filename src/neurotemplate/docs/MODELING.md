@@ -17,7 +17,8 @@ The model ignores both R and unassigned columns.
 that ends at t (a meter). `U` and `D` at row t are held over the step that
 starts at t, `[t, t+1)`: the command applied, the weather in force. The
 library assumes this and never shifts a column; a column recorded the other
-way is shifted in your prep script.
+way is shifted in your prep script. See [interval timing](CONTROL.md#interval-timing)
+for prices, meters, comfort bands and the first command.
 
 ## What you provide
 
@@ -101,7 +102,13 @@ or metered electric power through a gain that is its COP.
 - **`thermostat`.** `Y` is the heat, `U` the setpoints it follows, `reads` the zone,
   `D` and `ambient` the outdoor temperature, which some of its forms read.
 
-**The heat is in kW.** Scaling every C and gain up and every R down by the same
+**RC input scale.** The model uses the columns you assign. It does not check
+that a column represents heat or infer a conversion from its name. For example,
+a column named `Price` assigned as the sole heat input enters the equations
+with the same default gain as `Heat [kW]`. You choose physically meaningful
+inputs and scales.
+
+Scaling every C and gain up and every R down by the same
 factor leaves every prediction where it was, so temperature alone places only
 gain / C. A zone's one heat input (its `driven_by` column, else its one U) is
 therefore taken as kW reaching the zone, its gain pinned at 1, which makes C (kWh/K)

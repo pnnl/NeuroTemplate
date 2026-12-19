@@ -55,6 +55,7 @@ The practice record has both: `Zone 1 Power` and `Price`.
    ```yaml
    policy_window:
      Zone 1 Temp: {past: 15m}
+     Zone 1 Heat: {past: 5m}  # last applied command for smooth
      Outdoor Temp: {past: 0, future: 6h}
      Band Low: {past: 0, future: 23h55m}
      Band High: {past: 0, future: 23h55m}
@@ -77,7 +78,8 @@ The practice record has both: `Zone 1 Power` and `Price`.
    gains: {too_cold: 100.0, too_hot: 100.0, cost: 0.001, smooth: 0.1}
    ```
 
-   `power` is the sum of the meters you named, and `weight` prices each step.
+   `power` sums the meters. The price at 13:00 applies to the power
+   measured at 13:05, when the five-minute interval ends.
 
 5. **Size the gains, then train.**
 

@@ -473,6 +473,17 @@ class _Planner:
         self.rtol, self.patience, self.max_iters = m["rtol"], m["patience"], m["max_iters"]
         self.umin, self.umax = torch.tensor(m["umin"]), torch.tensor(m["umax"])
         self.bounds, self.terms = m["control_bounds"], m["terms"]
+        u_columns = set(spec["u_columns"])
+        for t in self.terms:
+            if t["map"] != "first_difference":
+                continue
+            if self._from_applied(t, t["column"] in u_columns):
+                if self.hmax < 2:
+                    raise ValueError("a first_difference of a command needs the "
+                                     "last applied command: hmax must be at least 2.")
+            elif self.horizon < 2:
+                raise ValueError(f"the first_difference {t['name']!r} over a one-step "
+                                 "horizon has no difference to score.")
         model_dir = policy_dir.parent / "model"
         model = _load_spec(model_dir / "model.json")
         if model["graph_format"] != "torch":
@@ -495,6 +506,9 @@ class _Planner:
         deadline = None if time_s is None else time.perf_counter() + time_s
         y, d = torch.from_numpy(feed["y"]), torch.from_numpy(feed["d"])
         applied = torch.from_numpy(feed["u_history"])
+        if applied.shape[1] != self.hmax - 1:
+            raise ValueError(f"u_history holds {applied.shape[1]} applied commands; the "
+                             f"planner needs the last {self.hmax - 1}.")
         r = torch.from_numpy(feed["r"]) if "r" in feed else None
         if previous is None:
             start = applied[:, -1:].expand(-1, self.horizon, -1)
@@ -544,6 +558,12 @@ class _Planner:
             u = self._commands(best_share, r)[:, 0].masked_fill(failed[:, None], torch.nan)
         return u.numpy(), best_share, status, (~finite & ~failed).tolist()
 
+    @staticmethod
+    def _from_applied(term: dict, is_command: bool) -> bool:
+        """Difference a command from the last one applied
+        (`control.losses.differences_from_applied`)."""
+        return term["map"] == "first_difference" and is_command and term["target"] is None
+
     def _commands(self, share, r):
         """The plan's commands, [batch, horizon, nu], inside every bound."""
         u = self.umin + share * (self.umax - self.umin)
@@ -582,40 +602,52 @@ class _Planner:
         return torch.stack(outputs, dim=1)
 
     def _objective(self, share, y, applied, d, r):
-        """The run's objective per window, [batch]."""
+        """The run's objective per window, [batch], timed as training times it
+        (`control.windows.scored_steps`): outputs at each step's end; commands and
+        held signals from its start; bands at the end, like their target."""
+        torch, hmax, horizon = self.torch, self.hmax, self.horizon
         u = self._commands(share, r)
-        ahead = slice(self.hmax, self.hmax + self.horizon)
-        series = {"y": self._rollout(u, y, applied, d), "u": u, "d": d[:, ahead],
-                  "r": None if r is None else r[:, ahead]}
+        outputs = self._rollout(u, y, applied, d)
+        held_start = hmax - 1
 
-        def named(name):
+        def named(name, held, lead=False):
             if name == "power":
-                return self.power(y=series["y"], u=u, d=series["d"])
+                return self.power(y=outputs, u=u, d=d[:, held_start:held_start + horizon])
             role, i = self.where[name]
-            return series[role][..., i]
+            if role == "y":
+                return outputs[..., i]
+            if role == "u":     # lead: the last command applied
+                return torch.cat([applied[:, -1:, i], u[..., i]], 1) if lead else u[..., i]
+            start = held_start if held else hmax
+            return (d if role == "d" else r)[:, start:start + horizon, i]
 
         total = 0.0
         for term in self.terms:
-            h = named(term["column"])
+            band = term["target"] is not None and self.where.get(term["target"], ("",))[0] == "y"
+            is_command = self.where.get(term["column"], ("",))[0] == "u"
+            lead = self._from_applied(term, is_command)
+            h = named(term["column"], not band, lead)
             if term["target"] is not None:
-                h = h - named(term["target"])
+                h = h - named(term["target"], not band)
             if term["map"] == "relu":
-                h = self.torch.relu(h)
+                h = torch.relu(h)
             elif term["map"] == "nrelu":
-                h = self.torch.relu(-h)
+                h = torch.relu(-h)
             elif term["map"] == "first_difference":
                 h = h[:, 1:] - h[:, :-1]
-            weight = None if term["weight"] is None else named(term["weight"])
-            if weight is not None and term["map"] == "first_difference":
+            weight = None if term["weight"] is None else named(term["weight"], True)
+            if weight is not None and term["map"] == "first_difference" and not lead:
                 weight = weight[:, 1:]
-            total = total + term["gain"] * _power_mean(self.torch, h, term["norm"], weight)
+            signed = term.get("signed", False)
+            total = total + term["gain"] * _power_mean(torch, h, term["norm"], weight, signed)
         return total
 
 
-def _power_mean(torch, h, q: float, weight):
+def _power_mean(torch, h, q: float, weight, signed: bool = False):
     """Per window `(mean_t w·|h|^q)^(1/q)`, [batch]: the training
-    objective's reduction (`control.losses.window_power_mean`)."""
-    a = h.abs() if q == 1 else h.abs() ** q
+    objective's reduction (`control.losses.window_power_mean`); `signed` keeps
+    h's sign (q = 1)."""
+    a = h if signed else h.abs() if q == 1 else h.abs() ** q
     if weight is not None:
         a = a * weight
     per_window = a.mean(dim=1)

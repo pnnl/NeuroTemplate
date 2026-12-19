@@ -358,7 +358,7 @@ def _mpc_block(mpc: MPC, cfg, nm_mapping: dict[str, list[str]]) -> dict:
         "umin": mpc.umin.tolist(), "umax": mpc.umax.tolist(),
         "control_bounds": _bounds_spec(cfg, nm_mapping),
         "terms": [{"name": t.name, "column": t.column, "target": t.target, "map": t.map,
-                   "norm": t.norm, "weight": t.weight, "gain": t.gain}
+                   "norm": t.norm, "weight": t.weight, "gain": t.gain, "signed": t.signed}
                   for t in objective.terms],
         "power": objective.reads_power,
     }

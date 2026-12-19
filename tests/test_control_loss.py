@@ -58,7 +58,7 @@ def test_relu_bounds_from_below_and_nrelu_from_above():
 
 
 def test_a_first_difference_is_scored_per_unit_of_movement():
-    """A gain per °C of setpoint movement."""
+    """The first change is measured from the last command applied."""
     s = full_setup(gains=_gains(du=1.0))
     cfg, nm = s["cfg"], s["nm"]
     _, _, hmax = horizons(cfg, s["sysid_cfg"])
@@ -66,7 +66,7 @@ def test_a_first_difference_is_scored_per_unit_of_movement():
     got = float(build_control_loss(cfg, s["sysid_cfg"], nm)(
         _data(s, 24.5, u=u))["du_loss"])
 
-    commands = u[:, hmax - 1:, 0]
+    commands = u[:, hmax - 2:, 0]
     expected = (commands[:, 1:] - commands[:, :-1]).abs().mean()
     assert got == pytest.approx(float(expected), rel=1e-5)
 

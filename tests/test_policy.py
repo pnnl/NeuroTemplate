@@ -9,7 +9,7 @@ from neurotemplate.control.policy import (
 )
 from neurotemplate.control.closed_loop import build_closed_loop
 from neurotemplate.control.policy import control_box
-from control_fixtures import full_setup
+from control_fixtures import COMFORT_GAINS, COMFORT_LOSSES, full_setup
 
 #: The fixture objective's reference columns: the band's two edges.
 N_REF = 2
@@ -18,7 +18,7 @@ N_REF = 2
 def _windows(s):
     cfg = s["cfg"]
     return build_window_dict(s["frame"], cfg, s["sysid_cfg"], s["nm"],
-                             P=cfg.horizon_steps, stride=cfg.history_steps)
+                             P=cfg.horizon_steps, stride=cfg.policy_window_rows)
 
 
 # ── Per-column windows ───────────────────────────────────────────
@@ -39,7 +39,7 @@ def test_per_column_preview_reaches_only_the_declared_column():
     """A D column with no declared preview must be invisible past its current
     step; a column that declared one must not be."""
     outdoor, irr, occ = full_setup()["nm"]["D"]
-    s = full_setup(future={outdoor: 2})
+    s = full_setup(future={outdoor: 2}, losses=COMFORT_LOSSES, gains=COMFORT_GAINS, u_past=0)
     cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
 
     policy = build_policy(cfg, sysid_cfg, nm, ns)

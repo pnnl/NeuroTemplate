@@ -82,6 +82,8 @@ class ControlConfig(TimedWindows):
     # `stride` thins its future to every so many steps: `{past: 0, future: 6h, stride:
     # 45m}` reads now and 8 rows ahead; with none, every row. See
     # control.policy.build_policy. A trained policy's package takes only what is listed.
+    # A command with a `first_difference` penalty needs at least one step of `past`
+    # on that command. History on other columns does not count.
     # Empty: the regulated outputs and the D columns 3 steps back, the last command,
     # and each D and reference column a horizon ahead.
     policy_window: dict[str, dict[str, Time]] = field(default_factory=dict)
@@ -93,7 +95,8 @@ class ControlConfig(TimedWindows):
     # and `{column: power, norm: 1, weight: Tariff}` prices what `power_channels`
     # meters. Declare bands and tariffs in columns.R. See
     # `nt docs control` for every map. Two flat dicts, so a gain can be swept
-    # with --set without restating the table.
+    # with --set without restating the table. Values are used as supplied.
+    # Unit labels are optional metadata. Prepare compatible scales before training.
     losses: dict[str, dict] = field(default_factory=dict)
     gains: dict[str, float] = field(default_factory=dict)
 
@@ -284,7 +287,7 @@ class ControlConfig(TimedWindows):
         if strides and self.policy == "mpc":
             raise ValueError(f"policy: mpc plans over every row of its forecasts, so a "
                              f"`stride` would be ignored; drop it from {sorted(strides)}.")
-        warn_deep_window("the policy's history_steps", self.history_steps)
+        warn_deep_window("the policy window (rows including the current row)", self.policy_window_rows)
 
     @property
     def window_steps(self) -> dict[str, dict[str, int]]:
@@ -295,10 +298,10 @@ class ControlConfig(TimedWindows):
                 for column, entry in self.policy_window.items()}
 
     @property
-    def history_steps(self) -> int:
+    def policy_window_rows(self) -> int:
         """The policy's window depth: its deepest `past`, plus the current
         step. The closed loop seeds at least this many steps."""
-        return max((entry["past"] for entry in self.window_steps.values()), default=-1) + 1
+        return max((entry["past"] for entry in self.window_steps.values()), default=0) + 1
 
     def asdict(self) -> dict:
         return asdict(self)

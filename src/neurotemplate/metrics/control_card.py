@@ -177,11 +177,15 @@ def _controller_section(arch: dict) -> str:
 # ── Objective ─────────────────────────────────────────────────────
 
 
+def _or_na(value: Optional[float]) -> str:
+    return "n/a" if value is None else f"{value:.4g}"
+
+
 def _objective_section(cfg, sysid_cfg, objective: Objective,
                        balance: Optional[ObjectiveBalance],
                        trained: Optional[ObjectiveBalance],
                        power: Optional[PowerDiagnostics],
-                       notes: Optional[list[str]], trains: bool) -> str:
+                       notes: Optional[list[str]], trains: bool, results=None) -> str:
     """Objective weights do not port across datasets; the shares say what the
     controller was really asked to minimise, whatever the weights suggest."""
     h_sys, h_ctrl, _ = horizons(cfg, sysid_cfg)
@@ -189,19 +193,24 @@ def _objective_section(cfg, sysid_cfg, objective: Objective,
     after = {} if trained is None else {t.name.removesuffix("_loss"): t for t in trained.terms}
     when = "before training" if trains else "through the controller"
     body = [
-        f"History H_sys={h_sys}, H_ctrl={h_ctrl} steps; horizon {cfg.horizon}, "
+        f"Window rows including the current row: model {h_sys}, policy {h_ctrl}. Horizon {cfg.horizon}, "
         f"test horizon {cfg.test_horizon}. Regulated: {_names(objective.regulated)}. "
         "Each term is `gain · power-mean(map(operand))` per window, in physical units; "
         f"its share of the objective is measured on one batch {when}"
-        + (" and after." if trained is not None else ".") + "\n",
-        "| Term | Operand | Map | Norm | Weight | Gain | Share"
+        + (" and after." if trained is not None else ".")
+        + " The test value is the term's mean window value on the test rollout, before "
+        "its gain, the same rollout the comfort and energy figures are taken on.\n",
+        "| Term | Operand | Map | Norm | Weight | Gain | Test value | Share"
         + (" | Trained |" if trained is not None else " |"),
-        "|---|---|---|---:|---|---:|---:|" + ("---:|" if trained is not None else ""),
+        "|---|---|---|---:|---|---:|---:|---:|" + ("---:|" if trained is not None else ""),
     ]
     for t in objective.terms:
         operand = f"`{t.column}`" + ("" if t.target is None else f" − `{t.target}`")
-        row = (f"| {t.name} | {operand} | {t.map or '—'} | {t.norm:g} | "
-               f"{'—' if t.weight is None else f'`{t.weight}`'} | {t.gain:g} | ")
+        map_ = "signed" if t.signed else t.map or "—"
+        value = results.terms.get(t.name) if results is not None else None
+        row = (f"| {t.name} | {operand} | {map_} | {t.norm:g} | "
+               f"{'—' if t.weight is None else f'`{t.weight}`'} | {t.gain:g} | "
+               f"{_or_na(value)} | ")
         row += f"{before[t.name].share * 100:.0f}% |" if t.name in before else "— |"
         if trained is not None:
             row += f" {after[t.name].share * 100:.0f}% |" if t.name in after else " — |"
@@ -237,16 +246,21 @@ def _comfort_section(results) -> str:
         body.append(f"| `{m.name}` | {m.mean_exceedance:.4g} | {m.violation_rate * 100:.1f}% | "
                     f"{m.frac_below * 100:.1f}% | {m.frac_above * 100:.1f}% | "
                     f"{m.max_violation:.4g} | {m.degree_hours:.4g} |")
-    body.append(f"\n- Effort: mean |ΔU| {results.mean_abs_du:.4g} over every command.")
+    effort = ("n/a (one command and no earlier one to move from)"
+              if results.mean_abs_du is None else f"{results.mean_abs_du:.4g}")
+    body.append(f"\n- Effort: mean |ΔU| {effort} over every command.")
     e = results.energy
     if e is None:
-        body.append("- Energy: n/a (no `power_metric`).")
+        body.append("- Energy unavailable (no power signal).")
     else:
-        weighted = "".join(f" · ∫`{w}`·power {v:.4g}" for w, v in e.weighted_energy.items())
-        body.append(f"- Energy, in `power_metric`'s units (energy is power·h; a weighted "
-                    f"integral is not unit-converted): mean power {e.mean_power:.4g} · per "
-                    f"window {e.total_energy:.4g} · peak {e.peak_power:.4g} · mean window "
-                    f"peak {e.mean_window_peak:.4g}{weighted}")
+        body.append(f"- Mean power {e.mean_power:.4g} · peak {e.peak_power:.4g} · "
+                    f"mean window peak {e.mean_window_peak:.4g} · "
+                    f"energy per window {e.total_energy:.4g} (power × hours).")
+        body.append(f"- Power below zero on {e.frac_negative * 100:.1f}% of steps, "
+                    f"minimum {e.min_power:.4g}.")
+        for name, value in e.weighted_energy.items():
+            body.append(f"- Weighted energy for `{name}` averages {value:.4g} per window "
+                        "(sum of weight × signed power × step hours, before gain).")
     return _section("Comfort", "\n".join(body))
 
 
@@ -316,13 +330,14 @@ def _actuation_section(results) -> str:
         body += ["| Command | Bounds | Mean | Mean \\|Δu\\| | At lower | At upper | Forced |",
                  "|---|---|---:|---:|---:|---:|---:|"]
         body += [f"| `{a.name}` | [{a.u_min:.4g}, {a.u_max:.4g}] | {a.mean_value:.4g} | "
-                 f"{a.mean_abs_du:.4g} | {a.frac_at_min * 100:.0f}% | "
+                 f"{_or_na(a.mean_abs_du)} | {a.frac_at_min * 100:.0f}% | "
                  f"{a.frac_at_max * 100:.0f}% | {a.frac_forced * 100:.0f}% |" for a in acts]
     else:
         parked = [f"{a.name} {a.frac_saturated * 100:.0f}%" for a in acts
                   if a.frac_saturated > 0.5]
         idle = [a.name for a in acts
-                if a.mean_abs_du < SATURATION_TOL * (a.u_max - a.u_min)]
+                if a.mean_abs_du is not None
+                and a.mean_abs_du < SATURATION_TOL * (a.u_max - a.u_min)]
         body.append(f"- {len(acts)} commands; per command in "
                     f"`{RESULTS_DIR}/control_metrics.json`.")
         body.append("- At a bound more than half the time: "
@@ -412,7 +427,7 @@ def render_control_reportcard(
         _verdict_section(results, balance, trained_balance, power, sensitivity, arch),
         _controller_section(arch),
         _objective_section(cfg, sysid_cfg, resolve_objective(cfg, nm_mapping), balance,
-                           trained_balance, power, objective_notes, trains),
+                           trained_balance, power, objective_notes, trains, results),
         _comfort_section(results),
     ]
     parts.append(_actuation_section(results))

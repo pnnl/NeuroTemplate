@@ -53,7 +53,9 @@ dev_stride: null
 # forecast's `stride` thins its future to every so many steps:
 # `{past: 0, future: 6h, stride: 45m}` reads now and 8 rows ahead; with none,
 # every row. See control.policy.build_policy. A trained policy's package takes
-# only what is listed.
+# only what is listed. A command with a `first_difference` penalty needs at
+# least one step of `past` on that command. History on other columns does not
+# count.
 # Empty: the regulated outputs and the D columns 3 steps back, the last command,
 # and each D and reference column a horizon ahead.
 policy_window: {}
@@ -65,7 +67,8 @@ policy_window: {}
 # `{column: power, norm: 1, weight: Tariff}` prices what `power_channels`
 # meters. Declare bands and tariffs in columns.R. See `nt docs control` for
 # every map. Two flat dicts, so a gain can be swept with --set without restating
-# the table.
+# the table. Values are used as supplied. Unit labels are optional metadata.
+# Prepare compatible scales before training.
 losses: {}
 gains: {}
 

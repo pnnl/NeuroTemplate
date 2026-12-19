@@ -7,7 +7,7 @@ frozen, so the optimizer is built over requires_grad params only.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import perf_counter as tic
 from typing import Optional
@@ -16,7 +16,7 @@ import torch
 
 from neurotemplate.common.fit import fit
 
-from neurotemplate.common.data_utils import NormStats, axis_label
+from neurotemplate.common.data_utils import NormStats, axis_label, parse_column_unit
 from neurotemplate.common.progress import Progress
 from neurotemplate.metrics.rollout import metric_key
 from neurotemplate.metrics.card import RESULTS_DIR, write_reportcard as _write_reportcard
@@ -36,11 +36,12 @@ from neurotemplate.metrics.control import (
     response_to_dict,
 )
 from neurotemplate.control.losses import POWER, Objective, resolve_objective
-from neurotemplate.control.closed_loop import power_channels, power_term
+from neurotemplate.control.closed_loop import build_term_values, power_channels, power_term
 from neurotemplate.control.policy import command_limits, control_box
 from neurotemplate.control.windows import (
     build_window_dict_multi,
     horizons,
+    power_inputs,
     scored_series,
     scored_steps,
 )
@@ -55,11 +56,14 @@ class ControlResults:
     comfort_violation_rate: float      # pooled fraction of (channel, step) outside band
     comfort_mean_exceedance: float     # pooled mean excursion over ALL steps
     comfort: list[ComfortMetrics]      # per regulated channel
-    mean_abs_du: float                 # mean |ΔU| over every U column (physical units)
+    mean_abs_du: Optional[float]       # mean |ΔU| over every U column (physical units);
+                                       # None: one command, no earlier one
     actuation: list[ActuationMetrics]  # per-control effort + saturation
     response: list[JumpResponse]       # reaction to band jumps
     energy: Optional[EnergyMetrics]    # None if power_metric not implemented
     eval_time_s: float
+    # Each term's mean window value on this rollout, before its gain.
+    terms: dict[str, float] = field(default_factory=dict)
 
 
 # ── Train (policy only) ──────────────────────────────────────────
@@ -206,7 +210,8 @@ def score_rollout(
     U = out["U"][:, scored_steps("U", hmax), :]
     # A missing command invalidates the transition even if the plant ignored it.
     y_ctrl = y_ctrl.masked_fill(~torch.isfinite(U).all(dim=-1, keepdim=True), torch.nan)
-    step_hours = hours_per_step(out["t"][:, scored_steps("t", hmax), :])
+    # The whole window's clock, so a one-step horizon still has two rows to read dt from.
+    step_hours = hours_per_step(out["t"])
     comfort = comfort_metrics(y_ctrl, lower, upper, regulated, step_hours)
     # Two pooled headline numbers across all regulated channels. The rate is
     # what an operator asks about; the exceedance is what to tune on, because a
@@ -214,7 +219,13 @@ def score_rollout(
     # plant, its argmin can select a substantially worse controller.
     violation_rate = sum(m.violation_rate for m in comfort) / len(comfort)
     mean_exceedance = sum(m.mean_exceedance for m in comfort) / len(comfort)
-    mean_abs_du = (U[:, 1:, :] - U[:, :-1, :]).abs().mean().item()
+    # Measure the first move from the command applied before the window,
+    # as the objective does, whenever the window holds one.
+    previous = (out["U"][:, scored_steps("U", hmax, lead=1), :][:, :1]
+                if hmax >= 2 else None)
+    moves = U if previous is None else torch.cat([previous, U], dim=1)
+    mean_abs_du = ((moves[:, 1:] - moves[:, :-1]).abs().mean().item()
+                   if moves.shape[1] > 1 else None)
 
     # Per-control behaviour, in the same physical units as the commands. "At
     # bound" means the limit in force at that step: each command reads the
@@ -224,7 +235,7 @@ def score_rollout(
     low, high = command_limits(cfg, nm_mapping, u_lo, u_hi, U, R)
     recorded = [torch.tensor([float(norm_stats[c][side]) for c in u_cols])
                 for side in ("min", "max")]
-    actuation = actuation_metrics(U, u_cols, low, high, u_lo, u_hi, *recorded)
+    actuation = actuation_metrics(U, u_cols, low, high, u_lo, u_hi, *recorded, previous)
     response = response_audit(
         y_ctrl, lower, upper, U, regulated, u_cols, u_lo, u_hi,
     )
@@ -232,16 +243,12 @@ def score_rollout(
     energy = None
     power_signal = power_term(cfg, nm_mapping)
     if power_signal is not None:
-        power = power_signal(
-            out["yn"][:, scored_steps("yn", hmax), :],
-            out["U"][:, scored_steps("U", hmax), :],
-            out["D"][:, scored_steps("D", hmax), :],
-        )
-        # Each weight a power term carries (a tariff, a carbon series) rides
-        # through the rollout untouched, so it is co-indexed with the power it
-        # prices.
+        power = power_signal(*power_inputs(out, hmax))
+        # Each weight a power term carries (a tariff, a carbon series), held over
+        # the step it prices, as the objective reads it.
         weights = {
-            term.weight: scored_series(objective, term.weight, out, hmax, nm_mapping)
+            term.weight: scored_series(objective, term.weight, out, hmax, nm_mapping,
+                                       held=True)
             for term in objective.terms
             if term.column == POWER and term.weight is not None
         }
@@ -256,6 +263,8 @@ def score_rollout(
         response=response,
         energy=energy,
         eval_time_s=eval_time_s,
+        terms={name: float(value.detach().mean())
+               for name, value in build_term_values(cfg, sysid_cfg, nm_mapping)(out).items()},
     )
 
 
@@ -278,8 +287,9 @@ def _flat_control_metrics(results: ControlResults) -> dict:
     flat = {
         f"{prefix}_violation_rate": results.comfort_violation_rate,
         f"{prefix}_mean_exceedance": results.comfort_mean_exceedance,
-        f"{prefix}_mean_abs_du": results.mean_abs_du,
     }
+    if results.mean_abs_du is not None:
+        flat[f"{prefix}_mean_abs_du"] = results.mean_abs_du
     for m in results.comfort:
         safe = metric_key(m.name)
         flat[f"{prefix}_{safe}_violation_rate"] = m.violation_rate
@@ -290,7 +300,8 @@ def _flat_control_metrics(results: ControlResults) -> dict:
         flat[f"{prefix}_{safe}_degree_hours"] = m.degree_hours
     for a in results.actuation:
         safe = metric_key(a.name)
-        flat[f"{prefix}_{safe}_mean_abs_du"] = a.mean_abs_du
+        if a.mean_abs_du is not None:
+            flat[f"{prefix}_{safe}_mean_abs_du"] = a.mean_abs_du
         flat[f"{prefix}_{safe}_frac_saturated"] = a.frac_saturated
         flat[f"{prefix}_{safe}_frac_forced"] = a.frac_forced
         flat[f"{prefix}_{safe}_frac_beyond_data"] = a.frac_beyond_data
@@ -298,11 +309,15 @@ def _flat_control_metrics(results: ControlResults) -> dict:
         safe = f"{metric_key(r.name)}_{r.direction}"
         flat[f"{prefix}_{safe}_actuated"] = r.frac_actuated
         flat[f"{prefix}_{safe}_resolved"] = r.frac_resolved
+    for name, value in results.terms.items():
+        flat[f"{prefix}_{metric_key(name)}_term"] = value
     if results.energy is not None:
         flat[f"{prefix}_mean_power"] = results.energy.mean_power
         flat[f"{prefix}_total_energy"] = results.energy.total_energy
         flat[f"{prefix}_peak_power"] = results.energy.peak_power
         flat[f"{prefix}_mean_window_peak"] = results.energy.mean_window_peak
+        flat[f"{prefix}_min_power"] = results.energy.min_power
+        flat[f"{prefix}_frac_negative_power"] = results.energy.frac_negative
         for name, value in results.energy.weighted_energy.items():
             flat[f"{prefix}_{metric_key(name)}_weighted_energy"] = value
     return flat
@@ -313,6 +328,7 @@ def _control_metrics_dict(results: ControlResults) -> dict:
         "violation_rate": results.comfort_violation_rate,
         "mean_exceedance": results.comfort_mean_exceedance,
         "mean_abs_du": results.mean_abs_du,
+        "terms": results.terms,
         "comfort": comfort_to_dict(results.comfort),
         "actuation": actuation_to_dict(results.actuation),
         "response": response_to_dict(results.response),
@@ -361,23 +377,34 @@ def plot_closed_loop(
     # row. Both come from the use case — the library has no opinion about
     # which columns are interesting.
     d_cols, y_cols = nm_mapping["D"], nm_mapping["Y"]
+    # Step k is drawn as the transition it scores: the outputs and meters at its
+    # end, the commands and held signals from its start.
     context = {
-        name: out["D"][:, scored_steps("D", hmax), d_cols.index(name)].cpu()
+        name: out["D"][:, scored_steps("D", hmax, held=True), d_cols.index(name)].cpu()
         for name in getattr(hooks, "plot_context_channels", lambda nm: [])(nm_mapping)
     }
+    # Raw meters, an export below zero, beside the aggregate the objective prices.
     power = {
-        name: out["yn"][:, scored_steps("yn", hmax), y_cols.index(name)].clamp_min(0.0).cpu()
+        name: out["yn"][:, scored_steps("yn", hmax), y_cols.index(name)].cpu()
         for name in power_channels(hooks, nm_mapping)
     }
+    power_signal = power_term(cfg, nm_mapping)
+    if power_signal is not None:
+        label = "power (power_metric)"
+        if not hasattr(hooks, "power_metric"):
+            label = axis_label(norm_stats, list(power), "power (sum of power_channels)")
+        power[label] = power_signal(*power_inputs(out, hmax)).detach().cpu()
 
-    # Reference columns that are not a band edge — a tariff, a cap — on their
-    # own axis. A price trace next to the power trace is how load shifting
-    # reads at a glance, and how a precool that never happened becomes obvious.
+    # A band edge can also price or cap the interval starting at the same row.
     edges = {name for b in objective.bands for name in (b.lower, b.upper)}
-    traces = {
-        name: scored_series(objective, name, out, hmax, nm_mapping).cpu()
-        for name in objective.r_columns if name not in edges
-    }
+    interval = {t.weight for t in objective.terms}
+    interval.update(t.column for t in objective.terms if t.target == POWER)
+    traces = {}
+    for name in objective.r_columns:
+        if name in edges and name not in interval:
+            continue
+        label = f"{name} (start-held)" if name in edges else name
+        traces[label] = scored_series(objective, name, out, hmax, nm_mapping, held=True).cpu()
 
     # Per-step wall-clock timestamps. `t` is `sec_elapsed`, which `get_data`
     # rebases to zero at its file's first row, so it is elapsed seconds and
@@ -395,7 +422,8 @@ def plot_closed_loop(
         )
     P = y.shape[1]
     steps = list(range(P))
-    dt_s = float(t_elapsed[0, 1] - t_elapsed[0, 0])
+    # The whole window's clock: a one-step horizon has a single scored stamp.
+    dt_s = float(out["t"][0, 1, 0] - out["t"][0, 0, 0])
     steps_per_hour = max(1, int(round(3600.0 / dt_s)))
     tick_steps = list(range(0, P, steps_per_hour))
     tick_labels = [str(i // steps_per_hour) for i in tick_steps]
@@ -463,7 +491,9 @@ def plot_closed_loop(
             ax2 = axes[2]
             for name, series in power.items():
                 ax2.plot(steps, series[w], label=name, lw=1.0)
-            ax2.set_ylabel(axis_label(norm_stats, list(power), "Power"))
+            units = {parse_column_unit(name) for name in power}
+            ax2.set_ylabel("Power" + (f" [{units.pop()}]" if len(units) == 1
+                                      and None not in units else ""))
             ax2.legend(fontsize=6, ncol=2)
             bottom_ax = ax2
         else:

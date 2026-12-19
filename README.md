@@ -5,6 +5,16 @@ controller against that model, and ship either one as a small package that
 runs without this library. Built on PyTorch; its rollout and training
 core began as a copy of [Neuromancer](https://github.com/pnnl/neuromancer)'s.
 
+**Before preparing data**, align each row with the physical interval. For the
+step from 13:00 to 13:05, use the command, disturbance and tariff at 13:00
+with the meter, temperature and comfort band at 13:05. A movement penalty
+also needs the command actually applied before 13:00. See
+[interval timing and command history](src/neurotemplate/docs/CONTROL.md#interval-timing).
+
+**Choose consistent units and scales for your project.** Column names may
+include labels like `Heat [kW]` for plots and exported metadata. Calculations
+use the supplied numbers. Control integrals use elapsed hours.
+
 ```bash
 uv init my_app && cd my_app
 uv add "NeuroTemplate @ git+https://github.com/pnnl/NeuroTemplate"

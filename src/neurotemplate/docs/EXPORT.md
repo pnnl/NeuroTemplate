@@ -185,7 +185,9 @@ command = policy.act(y, u_history, d, r)
 
 That is the same in every format. A policy that reads past commands takes
 `u_history`, the commands applied over its last `steps` steps, ending the step before
-the current one; the recipient keeps them as it applies them. The generated
+the current one. Supply the actual applied values, including overrides, from the
+first call onward. See [first moves and command history](CONTROL.md#first-moves-and-command-history).
+The generated
 README states each input's columns, window length and units, and covers the C
 runner (C) or direct use from torch (torch).
 

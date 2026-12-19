@@ -90,12 +90,13 @@ CHEAP, EXPENSIVE = 0.12, 0.48
 
 #: The comfort band and setpoint smoothing — what every control test trains
 #: against unless it says otherwise.
-BAND_LOSSES = {
+COMFORT_LOSSES = {
     "comfort_lower": {"column": LOW, "target": ZONE, "map": "relu", "norm": 2},
     "comfort_upper": {"column": HIGH, "target": ZONE, "map": "nrelu", "norm": 2},
-    "du": {"column": SETPT, "map": "first_difference", "norm": 1},
 }
-BAND_GAINS = {"comfort_lower": 50.0, "comfort_upper": 50.0, "du": 10.0}
+COMFORT_GAINS = {"comfort_lower": 50.0, "comfort_upper": 50.0}
+BAND_LOSSES = {**COMFORT_LOSSES, "du": {"column": SETPT, "map": "first_difference", "norm": 1}}
+BAND_GAINS = {**COMFORT_GAINS, "du": 10.0}
 
 #: The three reductions of power, for the grid-response tests.
 POWER_LOSSES = {
@@ -122,7 +123,7 @@ def make_reference_df(plant: pd.DataFrame, segment: int = 6,
     return pd.DataFrame({LOW: low, HIGH: high, TARIFF: tariff}, index=plant.index)
 
 
-def make_policy_window(cfg: ControlConfig, past: int = 2, u_past: int = 0,
+def make_policy_window(cfg: ControlConfig, past: int = 2, u_past: int = 1,
                        future: dict[str, int] | None = None) -> dict:
     """A `policy_window` over the fixture's columns and `cfg`'s reference
     columns: every Y and D column `past` steps back, every U column `u_past`,
@@ -137,7 +138,7 @@ def make_policy_window(cfg: ControlConfig, past: int = 2, u_past: int = 0,
     return table
 
 
-def make_control_cfg(future: dict[str, int] | None = None, u_past: int = 0,
+def make_control_cfg(future: dict[str, int] | None = None, u_past: int = 1,
                      **overrides) -> ControlConfig:
     """The fixture's control config. Unless `overrides` sets `policy_window`,
     it is `make_policy_window` with `future` and `u_past`, built after the
@@ -148,7 +149,7 @@ def make_control_cfg(future: dict[str, int] | None = None, u_past: int = 0,
     cfg.gains = dict(BAND_GAINS)
     cfg.steps_per_hour = 12.0
     cfg.horizon = steps(6)
-    # hmax = max(sysid_cfg.history_steps=4, cfg.history_steps=3) = 4, so a 12-row window.
+    # hmax = max(sysid_cfg.history_steps=4, cfg.policy_window_rows=3) = 4, so a 12-row window.
     cfg.test_horizon = steps(8)
     cfg.test_stride = steps(5)
     cfg.dev_stride = steps(3)

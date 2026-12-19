@@ -246,8 +246,14 @@ def power_metric(yn: Tensor, U: Tensor, D: Tensor,
 Instantaneous power per timestep, in place of the sum of `power_channels`: what a loss term naming
 `power` reduces (a mean for energy, a tariff-weighted mean for cost, a power mean for a peak), and what the
 reportcard integrates. Inputs are the trajectories in physical units, `[batch, time, n]`. At each step, `U`
-is the command that drove the plant into that step's `yn`. The library converts no units: return Watts and
-the integral is in Wh.
+and `D` come from the start of the interval and `yn` from its end.
+Integration uses hours. Returning watts gives Wh, and returning kilowatts gives kWh.
+For example, to pair a watt meter with a price per kWh, convert it explicitly:
+
+```python
+def power_metric(yn, U, D, nm_mapping):
+    return yn[:, :, nm_mapping["Y"].index("Meter")] / 1000
+```
 
 Write it when nothing meters the power: a proxy from the physics of when the equipment runs, which does not
 decrease as the demand on it grows and is zero when it would not be called. A `relu` there stops the gradient

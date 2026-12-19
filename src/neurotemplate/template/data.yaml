@@ -1,5 +1,7 @@
 # Where the record is, and which column plays which role, once, for the model and
 # the controller. A split may be a list of files; no rollout window spans two.
+# For the step from row k to k+1, use U, D and tariff at k with the resulting
+# Y (including meters) and comfort band at k+1. See `nt docs control`.
 train: data/train.csv
 dev: data/dev.csv
 test: data/test.csv

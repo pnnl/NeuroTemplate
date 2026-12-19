@@ -27,9 +27,7 @@ Everything here is a pure function over already-denormalized tensors. The
 pipeline does the denormalization and the hook calls; this module only does
 arithmetic, so the numbers are cheap to test against hand-computed cases.
 
-Energy carries no unit conversion. `nt_control.power_metric`
-returns whatever the use case meters, so power is reported in those native
-units and energy in `power·h`. An app metering Watts converts to kWh itself.
+Energy and weighted energy use the supplied values and elapsed hours.
 """
 
 from __future__ import annotations
@@ -80,10 +78,10 @@ class EnergyMetrics:
     peak_power: float        # worst instantaneous draw anywhere
     mean_window_peak: float  # mean of per-window maxima — demand-charge proxy
     # Mean over windows of ∫w·power dt, per weight column a power term carries
-    # (a tariff, a carbon series). Units are w·power·h, and the library
-    # converts nothing: a `power_metric` in Watts against a tariff in $/kWh
-    # is off by 1000.
+    # (a tariff, a carbon series). Always signed, in w·power·h.
     weighted_energy: dict[str, float] = field(default_factory=dict)
+    min_power: float = 0.0       # lowest instant: below 0 is an export, or an
+    frac_negative: float = 0.0   # import-only meter predicted negative this often
 
 
 # A command within this share of the actuation range of a bound counts as
@@ -104,7 +102,8 @@ class ActuationMetrics:
     """
     name: str
     mean_value: float      # mean commanded value
-    mean_abs_du: float     # mean |Δ| between consecutive commands
+    mean_abs_du: Optional[float]   # mean |Δ| between consecutive commands; None: one
+                                   # command and no earlier one to move from
     frac_at_min: float     # share of steps on the lower limit in force at that step
     frac_at_max: float     # share of steps on the upper limit in force at that step
     frac_saturated: float  # share on *either* limit, forced steps excluded
@@ -225,8 +224,7 @@ def comfort_metrics(
 
 @beartype
 def energy_metrics(power: torch.Tensor, step_hours: float,
-                   weights: Optional[dict[str, torch.Tensor]] = None
-                   ) -> EnergyMetrics:
+                   weights: Optional[dict[str, torch.Tensor]] = None) -> EnergyMetrics:
     """
     Args:
         power: [batch, time] instantaneous power per rollout window.
@@ -252,16 +250,17 @@ def energy_metrics(power: torch.Tensor, step_hours: float,
 
     power = power.detach().cpu()
     window_peaks = power.max(dim=1).values
+    weighted = {name: float((power * weight.detach().cpu()).sum(dim=1).mean()) * step_hours
+                for name, weight in weights.items()}
 
     return EnergyMetrics(
         mean_power=float(power.mean()),
         total_energy=float(power.sum(dim=1).mean()) * step_hours,
         peak_power=float(power.max()),
         mean_window_peak=float(window_peaks.mean()),
-        weighted_energy={
-            name: float((power * weight.detach().cpu()).sum(dim=1).mean()) * step_hours
-            for name, weight in weights.items()
-        },
+        weighted_energy=weighted,
+        min_power=float(power.min()),
+        frac_negative=float((power < 0).float().mean()),
     )
 
 
@@ -275,6 +274,7 @@ def actuation_metrics(
     u_max: torch.Tensor,
     data_min: torch.Tensor,
     data_max: torch.Tensor,
+    previous: Optional[torch.Tensor] = None,
 ) -> list[ActuationMetrics]:
     """
     Args:
@@ -284,6 +284,8 @@ def actuation_metrics(
             (`policy.command_limits`).
         u_min/u_max: the fixed range, one per control, for context.
         data_min/data_max: each control's range in the training record.
+        previous: [batch, 1, nu] the command applied before `u`, which the first move
+            is measured from; None: moves within `u` only. Bound shares read `u` alone.
 
     Returns:
         One ActuationMetrics per control, in the order of u_names.
@@ -307,7 +309,8 @@ def actuation_metrics(
     u, low, high = (x.detach().cpu() for x in (u, low, high))
     u_min, u_max, data_min, data_max = (
         x.detach().cpu() for x in (u_min, u_max, data_min, data_max))
-    du = (u[:, 1:, :] - u[:, :-1, :]).abs()
+    moves = u if previous is None else torch.cat([previous.detach().cpu(), u], dim=1)
+    du = (moves[:, 1:, :] - moves[:, :-1, :]).abs()
 
     results = []
     for j, name in enumerate(u_names):
@@ -321,7 +324,7 @@ def actuation_metrics(
         results.append(ActuationMetrics(
             name=name,
             mean_value=float(uj.mean()),
-            mean_abs_du=float(du[:, :, j].mean()),
+            mean_abs_du=float(du[:, :, j].mean()) if du.shape[1] else None,
             frac_at_min=float(at_min.float().mean()),
             frac_at_max=float(at_max.float().mean()),
             frac_saturated=float((at_min | at_max).float().mean()),

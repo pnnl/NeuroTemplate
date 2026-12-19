@@ -20,9 +20,15 @@ optional), then the `map`, then the `norm` — the power mean
     horizon, and it is homogeneous of degree 1 in the operand, so every term's
     gain scales the same way when units change.
   - Everything is in physical units, so a gain is per physical unit of the
-    operand; `power` is Watts.
+    operand. Column labels never change the calculation.
   - A `weight` is data — a reference or disturbance column, in its physical
     units. For example, a tariff declared in R can weight a power term.
+  - `signed: true` (weighted power, norm 1) computes mean(weight · power)
+    in the supplied scales. The default uses the magnitude of power.
+
+For the transition k to k+1, read commands, prices, caps and disturbances
+at k. Read outputs, meters and bands on those outputs at k+1. A command
+difference starts from the actual command at k-1 (see `windows.scored_steps`).
 
 Every name resolves to one role, in this order: the reserved `power` (the
 `power_metric` hook's output), a Y, U or D column of the surrogate, and
@@ -50,15 +56,16 @@ from typing import Optional
 
 import torch
 
+from neurotemplate.common.config import steps_as_time, time_steps
 from neurotemplate.common.data_file import ROLES
 from neurotemplate.common.data_utils import NormStats, parse_column_unit
 
 from neurotemplate._typing import beartype
 
-#: The `power_metric` hook's output, by contract in Watts.
+#: The power hook's output or the sum of the selected meters.
 POWER = "power"
 MAPS = ("relu", "nrelu", "first_difference")
-ENTRY_KEYS = {"column", "target", "map", "norm", "weight"}
+ENTRY_KEYS = {"column", "target", "map", "norm", "weight", "signed"}
 #: A term's output key is `<name>_loss`; PenaltyLoss already writes these two.
 RESERVED_NAMES = {"objective", "penalty"}
 #: The window-dict key each role is read from.
@@ -75,6 +82,7 @@ class LossTerm:
     norm: float
     weight: Optional[str]
     gain: float
+    signed: bool = False
 
     @property
     def key(self) -> str:
@@ -161,13 +169,21 @@ def parse_losses(losses: dict, gains: dict) -> list[LossTerm]:
         _require(map_ not in ("relu", "nrelu") or entry.get("target") is not None,
                  f"{where}: a `{map_}` bound needs a `target` — the operand is "
                  "`column − target`.")
+        signed = entry.get("signed", False)
+        _require(isinstance(signed, bool), f"{where}: `signed` is true or false.")
+        _require(not signed or (entry["column"] == POWER and norm == 1 and map_ is None
+                                and entry.get("target") is None
+                                and entry.get("weight") is not None),
+                 f"{where}: `signed: true` is net billing, `{{column: {POWER}, norm: 1, "
+                 "weight: <tariff>}` with no target or map: a power mean above 1 or a "
+                 "map has no sign to keep.")
         gain = gains[name]
         _require(isinstance(gain, (int, float)) and not isinstance(gain, bool)
                  and gain >= 0, f"gains[{name!r}] must be a number >= 0; got {gain!r}.")
         terms.append(LossTerm(
             name=name, column=entry["column"], target=entry.get("target"),
             map=map_, norm=float(norm), weight=entry.get("weight"),
-            gain=float(gain),
+            gain=float(gain), signed=signed,
         ))
     return terms
 
@@ -251,8 +267,42 @@ def resolve_objective(cfg, nm_mapping: dict[str, list[str]]) -> Objective:
     _require(not stray, f"reference_scale names {stray}, which are not "
              f"reference columns of the objective ({r_columns}).")
 
-    return Objective(terms=terms, roles=roles, r_columns=r_columns,
-                     bound_to=bound_to, bands=_bands(terms, nm_mapping))
+    objective = Objective(terms=terms, roles=roles, r_columns=r_columns,
+                          bound_to=bound_to, bands=_bands(terms, nm_mapping))
+    # The first resolution discovers the columns used to build the default window.
+    if cfg.policy_window:
+        check_command_history(objective, cfg)
+    return objective
+
+
+def differences_from_applied(term: LossTerm, objective: Objective) -> bool:
+    """Only a plain command difference starts from the last applied command."""
+    return (term.map == "first_difference" and term.target is None
+            and objective.roles[term.column] == "U")
+
+
+def check_command_history(objective: Objective, cfg) -> None:
+    for term in objective.terms:
+        if not differences_from_applied(term, objective):
+            continue
+        key = f"policy_window[{term.column!r}].past"
+        past = cfg.policy_window.get(term.column, {}).get("past", 0)
+        if time_steps(past, cfg.steps_per_hour, key) < 1:
+            raise ValueError(
+                f"Movement penalty {term.name!r} needs the previous applied command "
+                f"{term.column!r}. Set {key} to at least "
+                f"{steps_as_time(1, cfg.steps_per_hour)} (one step).")
+
+
+def check_difference_horizon(objective: Objective, steps: int, label: str) -> None:
+    """Refuse a `first_difference` with nothing to difference over `steps` steps."""
+    for term in objective.terms:
+        if term.map == "first_difference" and steps < 2 \
+                and not differences_from_applied(term, objective):
+            raise ValueError(
+                f"losses[{term.name!r}] is a `first_difference` over a {steps}-step {label}, "
+                "which has no difference: only a plain command is "
+                "differenced against the last one applied. Lengthen the horizon.")
 
 
 def bound_columns(bounds: dict[str, list]) -> list[str]:
@@ -305,7 +355,8 @@ def extend_norm_stats(objective: Objective, cfg,
 
 @beartype
 def window_power_mean(h: torch.Tensor, q: float,
-                      weight: Optional[torch.Tensor] = None) -> torch.Tensor:
+                      weight: Optional[torch.Tensor] = None,
+                      signed: bool = False) -> torch.Tensor:
     """Per window `(mean_t w·|h|^q)^(1/q)`, [batch].
 
         q = 1 -> mean, q = 2 -> RMS, q -> inf -> max
@@ -320,9 +371,11 @@ def window_power_mean(h: torch.Tensor, q: float,
     inside its band throughout) is the common case, so it is taken only where
     the mean is positive; elsewhere the value and its gradient are 0. With
     q = 1 there is no root, so a negative weight (a market paying to absorb
-    load) passes through as a negative cost.
+    load) passes through as a negative cost. `signed` keeps `h`'s sign for q = 1.
     """
-    a = h.abs() if q == 1 else h.abs() ** q
+    if signed and q != 1:
+        raise ValueError(f"a signed power mean needs norm 1; got {q:g}.")
+    a = h if signed else h.abs() if q == 1 else h.abs() ** q
     if weight is not None:
         a = a * weight
     per_window = a.mean(dim=1)

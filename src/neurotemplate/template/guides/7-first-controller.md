@@ -40,7 +40,9 @@ prints.
    Each line is a cost. `relu` costs the zone going below its column,
    `nrelu` going above it, and `first_difference` each change in a command.
    The gains weigh them against each other. If your U is a setpoint, put
-   `smooth` on the setpoint.
+   `smooth` on the setpoint. Each training window compares the first move
+   with the previous recorded command. The default policy window includes
+   it. A custom window must give that command at least one step of `past`.
 
 3. **Train.**
 

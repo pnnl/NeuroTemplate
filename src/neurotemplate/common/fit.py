@@ -7,8 +7,8 @@ A fixed budget of `iters` steps, as in the amortized-weights paper's protocol:
     peak over the first `RAMP` of the steps, then follows a cosine down to
     `FINAL_SHARE` of that peak. A group with its own peak (`physical_lr`) follows the
     same curve.
-  - **Clip.** The loss is divided by its value on the first batch, so it starts at 1
-    whatever its units, and the gradient norm is clipped at `CLIP`. Adam is
+  - **Clip.** The loss is divided by its magnitude on the first batch, so it starts at
+    ±1 whatever its units, and the gradient norm is clipped at `CLIP`. Adam is
     scale-invariant, so the division changes only what the clip means.
   - **Dev.** `EVALUATIONS` times, evenly spaced and at the last step, the dev set is
     scored and the best weights so far are kept. Training ends with them loaded.
@@ -96,15 +96,17 @@ def _score_dev(problem, dev_batches: Iterable[dict], device) -> dict:
 
 
 def _loss_scale(loss: torch.Tensor) -> float:
-    """The first batch's training loss, which every step's loss is divided by."""
+    """The magnitude of the first batch's training loss, which every step's loss is
+    divided by; 1 for a zero loss. Positive, so the division never flips descent: a
+    signed bill can start negative, and a zone in its band at zero cost."""
     scale = loss.item()
-    if not math.isfinite(scale) or scale <= 0:
+    if not math.isfinite(scale):
         raise RuntimeError(
             f"The training loss on the first batch is {scale}, before any step. Training "
             "divides by it so that one clip and one rate fit every project, which needs a "
-            "positive, finite loss. A zero loss has nothing to descend; a non-finite one "
-            "comes from a rollout that blows up or reads a missing value.")
-    return scale
+            "finite loss; a non-finite one comes from a rollout that blows up or reads a "
+            "missing value.")
+    return abs(scale) or 1.0
 
 
 def fit(problem, optimizer, train_batches: Iterator[dict], dev_batches: Iterable[dict], *,

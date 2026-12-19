@@ -10,7 +10,7 @@ from neurotemplate.control.windows import (
     load_control_splits,
 )
 from control_fixtures import (
-    HIGH, LOW, full_setup, make_reference_df, write_splits,
+    COMFORT_GAINS, COMFORT_LOSSES, HIGH, LOW, full_setup, make_reference_df, write_splits,
 )
 
 # The file-backed tests reuse one plant file for every split.
@@ -21,7 +21,7 @@ def _windows(s, df=None):
     cfg = s["cfg"]
     return build_window_dict(
         s["frame"] if df is None else df, cfg, s["sysid_cfg"], s["nm"],
-        P=cfg.horizon_steps, stride=cfg.history_steps,
+        P=cfg.horizon_steps, stride=cfg.policy_window_rows,
     )
 
 
@@ -129,7 +129,7 @@ def test_a_policy_reads_what_its_window_lists_and_names_the_rest():
     from control_fixtures import DIST, FAN_P, SETPT, ZONE
     window = {ZONE: {"past": "10m"}, DIST[0]: {"past": 0, "future": "5m"},
               LOW: {"past": 0, "future": 0}, HIGH: {"past": 0, "future": 0}}
-    s = full_setup(policy_window=window)
+    s = full_setup(policy_window=window, losses=COMFORT_LOSSES, gains=COMFORT_GAINS)
     cfg, sysid_cfg, nm, ns = s["cfg"], s["sysid_cfg"], s["nm"], s["norm_stats"]
     policy = build_policy(cfg, sysid_cfg, nm, ns)
     assert policy.input_keys == ["yn", "D", "R"]

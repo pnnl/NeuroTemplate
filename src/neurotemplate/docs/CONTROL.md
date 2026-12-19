@@ -14,6 +14,65 @@ scores for a policy are facts about the surrogate. Judge controllers
 against each other on the same surrogate, and judge the winner on the plant.
 A user who wants to compare to a rule can do that themselves.
 
+## Interval timing
+
+Training, scoring, plots and exported MPC use the same interval. A command at
+row `k` drives the transition to row `k+1`. For a five-minute step starting at 13:00:
+
+| Row | What it supplies |
+|---|---|
+| 12:55 (`k−1`) | Last applied command, used to price the first move |
+| 13:00 (`k`) | New command, disturbances, price or other weight, and power cap for 13:00–13:05 |
+| 13:05 (`k+1`) | Meter reading for the completed interval, resulting temperature and its comfort limits |
+
+For example, a 12 kW average reading at 13:05 covers 1 kWh. At $0.10/kWh
+at 13:00 the interval costs $0.10, even if the price jumps at 13:05.
+A power hook receives the endpoint outputs and the starting commands and
+disturbances. A reference used as both a band and a weight is read at each
+role's time. The trajectory CSV timestamps each transition at its end.
+
+Prepare the data once per file. If a tariff is stamped at the end, move its
+values one row earlier. If a meter is stamped at the start, move its values
+one row later. Drop incomplete boundary rows. The library assumes this
+alignment. Forecast visibility still follows `policy_window`.
+
+## First moves and command history
+
+A `first_difference` on a command requires at least one step of `past` for
+**that command**. At five-minute cadence this policy reads only the current
+temperature and the last applied setpoint:
+
+```yaml
+policy_window:
+  "Zone Temperature": {past: 0}
+  "Cooling Setpoint": {past: 5m}
+```
+
+The default window includes the previous command for every actuator. With a
+custom window, omitting a penalized command or giving it `past: 0` is an error.
+History on a different signal or in the surrogate cannot satisfy the requirement.
+The objective never expands the window. If a controller cannot observe a
+command's history, remove its movement term.
+
+Each sampled DPC window starts with its own recorded commands. The first
+policy action is compared with the last recorded action in that window.
+Later actions are compared with the preceding applied action. MPC repeats
+this calculation at each solve. At deployment, supply actual commands in
+`u_history`, including any overrides. At a fresh start, collect the required
+history before the first call.
+
+With previous command 0 and actions [1, 1], the changes are [1, 0]. The
+unweighted norm-1 mean is 0.5. P commands give P changes, including when
+P is one. A weight on each change comes from the new action's row.
+A difference of a tracking error (`column − target`), output, disturbance
+or `power` uses the P − 1 changes inside the window and requires P ≥ 2.
+
+**Existing projects.** Remove the old objective version and `power_unit` settings
+from configs. If you relied on automatic conversion to kW, convert the meter or
+the tariff explicitly. Use `weighted_energy` in place of the separate `bill` field.
+Recompute historical scores that used endpoint tariffs or skipped the first
+move. Retrain affected policies and regenerate exports before comparing runs.
+
 ## What you provide
 
 An objective and the model run to control against (`sysid_run_id`), in
@@ -78,6 +137,49 @@ control bounds, in declaration order. Unassigned CSV columns are ignored.
 The policy reads a reference when its window lists it. A reference bounding
 a Y column uses that target's normalization. Other references use
 `reference_scale`, which defaults to the largest training magnitude.
+
+## Signed power and weighted energy
+
+Column names identify signals. A trailing label like `[kW]` is optional display
+metadata. You choose the units of each input, the weights and the gains. The
+library adds the columns in `power_channels` as supplied. If you define
+`power_metric`, its output replaces that sum. Use data preparation or the
+hook for any conversions.
+
+```yaml
+losses:
+  cost: {column: power, norm: 1, weight: Price, signed: true}
+```
+
+Let `p` be the power signal, `w` the weight aligned to each interval and
+`dt` the step duration in hours. The report averages these values over windows.
+
+| Quantity per window | Calculation |
+|---|---|
+| Default norm-1 power term before gain | `mean(w × abs(p))` |
+| Signed norm-1 power term before gain | `mean(w × p)` |
+| `total_energy` | `sum(p) × dt` |
+| `weighted_energy["Price"]` | `sum(w × p) × dt` |
+
+The integral always retains the sign of the signal, even for a magnitude
+objective. A signed term's mean times the window duration equals the
+weighted integral. The objective gain only scales the term in the loss.
+
+For example, over one hour, 1 kW at $0.20/kWh gives $0.20. A meter reading
+of 1,000 W needs a matching price of $0.0002/Wh for that same result.
+Supplying 1,000 and 0.20 directly gives 200 regardless of the labels.
+The same calculation works for a flow in kg/h and a price per kg.
+
+`signed: true` takes a weighted `power` row with norm 1 and no target or map.
+A negative weight is valid for norm 1. Higher norms require nonnegative
+weights because they take a root. Training divides the loss by the magnitude
+of its first batch loss, or by 1 when that loss is zero.
+
+The report includes minimum power and the fraction of steps below zero.
+Plots show raw meters and the aggregate used by the objective. A custom
+hook can change the scale, so its trace carries no inferred unit.
+When a reference doubles as a band edge and a weight or power cap, plots
+and CSVs show both the endpoint band and the start-held reference.
 
 ## What the policy reads: `policy_window`
 
