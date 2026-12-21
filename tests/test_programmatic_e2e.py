@@ -157,6 +157,14 @@ def test_a_trained_surrogate_feeds_a_policy_run_and_both_reload(tmp_path, monkey
     assert reloaded_sysid_cfg.model == "mlp"
     assert 0.0 <= policy_run.results.comfort_violation_rate <= 1.0
 
+    response = mlflow.artifacts.load_dict(f"runs:/{policy_run.run_id}/results/command_response.json")
+    assert response["steps"] > 0 and sum(response["windows_per_file"]) > 0
+    for command in nm["U"]:
+        for side in ("up", "down"):
+            probe = response["response"][command][side]
+            assert probe["supported"] + probe["unsupported"] == sum(response["windows_per_file"])
+            assert all(len(values) == response["steps"] for values in probe["by_delay"].values())
+
     # A saved legacy sign disables only the raw penalty. The rest of the
     # CLI evaluation must still publish its scores and report.
     signs = tmp_path / "old_signs.json"

@@ -57,3 +57,34 @@ def test_probe_respects_dependent_command_and_uses_only_present_data():
                               norm_stats={c: {"min": 0., "max": 3.} for c in mapping["U"]})
     assert report["response"]["low"]["up"]["unsupported"] == 1
     assert report["response"]["low"]["down"]["by_delay"]["a"] == [1., 1.]
+
+
+def test_inactive_hinge_has_a_training_gradient_but_no_numerical_response():
+    from model_fixtures import unit_stats
+    from neurotemplate.metrics.sensitivity import command_sensitivity
+    from neurotemplate.modeling.hinge import Hinges
+    from neurotemplate.modeling.stepper import Stepper
+
+    class Cooling(torch.nn.Module):
+        def forward(self, y, u, d):
+            return -u[:, -1]
+
+    mapping = {"Y": ["room"], "U": ["sp"], "D": ["out"]}
+    stats = unit_stats(mapping)
+    stats["room"].update(min=20, max=26)
+    stats["sp"].update(min=20, max=26)
+    hinge = Hinges({"sp": {"map": "nrelu", "target": "room"}}, mapping, stats)
+    model = Stepper(Cooling(), mapping, stats, 1, hinges=hinge)
+    system = SimpleNamespace(nodes=[SimpleNamespace(callable=SimpleNamespace(
+        model=model, history_steps=1))])
+    frame = pd.DataFrame({"room": [21.], "sp": [24.], "out": [15.]})
+    device = torch.device("cpu")
+    assert command_sensitivity(system, [frame], mapping, device)[0].zero_share == 0
+    for room, expected in [(21., 0.), (25., 1 / 6)]:
+        response = command_response(system, [frame.assign(room=room)], mapping, device,
+                                    outputs=["room"], steps=3, bounds={}, norm_stats=stats)
+        for side in ("up", "down"):
+            slopes = response["response"]["sp"][side]["by_delay"]["room"]
+            assert slopes[0] == pytest.approx(expected, abs=2e-5)
+            if expected == 0:
+                assert slopes == [0., 0., 0.]
