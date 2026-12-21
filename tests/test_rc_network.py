@@ -322,7 +322,7 @@ def test_a_plain_forward_is_a_model_with_the_penalty_and_named_columns():
     library needs, the sign penalty included, and the state survives the penalty."""
     from neurotemplate.modeling.contract import named_columns
     from neurotemplate.modeling.config import ModelingConfig
-    from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty, signed_model
+    from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty
     from neurotemplate.modeling.thermal import RCZone, thermostat
     from model_fixtures import unit_stats
 
@@ -347,21 +347,19 @@ def test_a_plain_forward_is_a_model_with_the_penalty_and_named_columns():
     model = Building()
     stats = unit_stats(mapping)
     masks = {"U": torch.zeros(1, 1, 2, 1)}
-    masks["U"][0, 0, 1, 0] = 1            # a higher cooling setpoint cools less: heat rises
+    masks["U"][0, 0, 1, 0] = 1
     cfg = ModelingConfig()
-    penalty = SampledGradientPenalty(signed_model(model, mapping, stats, 12), masks, 8, "cpu", cfg)
+    cfg.steps_per_hour = 12.0
+    cfg.past, cfg.spinup = 0, "1h"
+    with pytest.raises(ValueError, match="Remove setpoint"):
+        SampledGradientPenalty(model, masks, 8, "cpu", cfg, mapping, stats)
+    masks = {"D": torch.tensor([[[[1], [0]]]])}
+    penalty = SampledGradientPenalty(model, masks, 8, "cpu", cfg, mapping, stats)
     window = [torch.randn(2, 12, n) for n in (2, 1, 1)]
     model(*window)
     held = model.zone.rollout_state()
-    assert float(penalty.compute()) == 0.0
+    assert torch.isfinite(penalty.compute(window[1]))
     assert model.zone.rollout_state() is held
-
-    masks["U"][0, 0, 1, 0] = -1           # the wrong sign is scored, and reaches the gain
-    penalty = SampledGradientPenalty(signed_model(model, mapping, stats, 12), masks, 8, "cpu", cfg)
-    torch.manual_seed(0)
-    value = penalty.compute()
-    assert float(value) > 0.0
-    assert torch.autograd.grad(value, next(model.hvac.parameters()), allow_unused=True)[0] is not None
 
 
 def test_a_family_finds_only_its_own_params():

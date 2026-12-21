@@ -284,11 +284,22 @@ def plot_context_channels(nm_mapping):
 
 ## grad_path
 
-Not a hook: the sign file `grad_gain > 0` needs, `{output column: {input column: +1 | -1}}`, the known signs of
-the partial derivatives. Only list edges that hold everywhere in state space, because the penalty is evaluated
-at random off-trajectory points, so a relationship that holds only while some controller is active fires in the
-wrong places. A raw setpoint's partial, for one, is zero wherever the setpoint is satisfied. A hinged setpoint is
-differentiated as the hinge instead, so its sign is its push on the zone (-1 for a cooling `nrelu`).
+With `grad_gain > 0`, list only physical partial derivatives justified across
+the sampling range. Each sign still applies to a **sustained** shift of one
+column across all history rows and its effect on the next output. Other
+columns and computed hinge values stay fixed. Omit effects justified only
+for an instantaneous change. The sampler draws columns independently over
+training extrema or explicit physical `grad_bounds` (for example
+`grad_bounds: {"Delivered Heat [kW]": [0, 15]}`), preserves constants and
+applies the saved shift and stretch once.
+
+**Migration.** Remove setpoint signs, including old signs on cooling or
+heating hinges. Declared hinges and thermostats identify their setpoints
+automatically. List any additional raw U setpoints in modeling YAML under
+`grad_setpoints: ["Heating SP", "Cooling SP"]`. They stay paired in recorded
+histories. Declaring a sign on any of these is an error. Replace the old
+heater command example only if the measured input really is delivered
+heat. Evaluate local command effects with response probes instead.
 
 ```python
 import json
@@ -296,7 +307,7 @@ import json
 signs = {"Tank Temperature [degC]": {
     "Tank Temperature [degC]": +1,      # thermal mass continuity
     "Ambient Temperature [degC]": +1,   # envelope conduction
-    "Heater Command [-]": +1,           # heat in raises temperature
+    "Delivered Heat [kW]": +1,           # heat in raises temperature
 }}
 json.dump(signs, open("data/grad_signs.json", "w"), indent=2)
 ```

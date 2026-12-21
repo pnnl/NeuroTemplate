@@ -1,23 +1,6 @@
-"""
-Sampled Gradient Sign Penalty
-=============================
-Computes gradient sign violations at randomly sampled input points,
-decoupled from the rollout.
+"""Physical sign constraints for sustained shifts of a single history column."""
 
-Instead of computing Jacobians along the training trajectory, we sample random
-points in the normalized input space and evaluate gradient sign constraints
-there. Any model gets this: a `Stepper` is differentiated at its `sign_step`, a
-model of your own through its contract call, in normalised units either way.
-
-Sampling distribution is chosen to match the normalization strategy:
-  - min_max  → Uniform[0, 1]
-  - abs_max  → Uniform[-1, 1]
-  - z_score  → Normal(0, 1)
-  - None     → not supported (raises at init)
-
-This module provides the raw computation. It is wrapped as a Neuromancer
-Loss object in loss.py so it integrates cleanly with PenaltyLoss.
-"""
+from math import isfinite
 
 import torch
 import torch.nn as nn
@@ -25,6 +8,7 @@ from torch import relu
 
 from neurotemplate.modeling.contract import stateful_blocks
 from neurotemplate.modeling.stepper import Scaler
+from neurotemplate.modeling.thermal import Thermostat
 
 
 class _ContractSigns(nn.Module):
@@ -48,64 +32,21 @@ class _ContractSigns(nn.Module):
         return self.scale.normalize("Y", y_next)
 
 
-def signed_model(model, nm_mapping, norm_stats, history_steps):
-    """`model`, ready for the penalty: as it is if it has a `sign_step`."""
-    if hasattr(model, "sign_step"):
-        return model
-    return _ContractSigns(model, nm_mapping, norm_stats, history_steps)
-
-
 class SampledGradientPenalty:
-    """
-    Computes gradient sign violation at randomly sampled input points.
+    """Score only declared partials of the next pre-activation output.
 
-    On each call to compute():
-      1. Samples n_samples random points in the normalized input space
-      2. Differentiates each constrained output of the dynamics step with
-         respect to its inputs, from cold; the batch's samples are independent,
-         so the gradient of an output's sum is that output's Jacobian per sample
-      3. Sums each Jacobian over the history_steps lags and returns the mean sign
-         violation of that sum per constrained (output, input) pair
-         (unweighted scalar)
-
-    The mean is over the constrained entries only, not the whole `ny × nx`
-    sign matrix, so the same constraints weigh the same however many
-    unconstrained channels a system has, and `grad_gain` ports between
-    systems.
-
-    The Jacobian is of `model.sign_step` — the core plus the residual, per
-    channel exactly as in a rollout — so it is d(y_{k+1})/d(input) up to each
-    head's monotone activation, which cannot change a sign, rather than just
-    d(learned_correction)/d(input).
-
-    The Jacobian is taken downstream of the model's setpoint hinges: sampled raw
-    inputs are pushed through them first, so a hinged column is differentiated as
-    the hinge, not the setpoint. That is what makes a sign on it meaningful —
-    `∂z/∂setpoint` is 0 on the inactive side and has no universal sign, `∂z/∂hinge`
-    does — and it turns the Y half into `∂y_{k+1}/∂y_k` at a *fixed* hinge, the zone's
-    own self-coefficient rather than the total derivative through the thermostat.
-
-    Args:
-        model:        anything `signed_model` returns
-        grad_mapping: dict like {"Y": Tensor[1,1,ny,ny], "U": ...}
-                      with entries in {-1, 0, +1}
-        n_samples:    number of random points per call
-        device:       torch device
-        cfg:          ModelingConfig object; norm_type must be set (not None)
+    Hold all other histories and computed demand features fixed. As in the
+    original sign files, a sign applies to shifting every lag together.
     """
 
-    def __init__(self, model, grad_mapping, n_samples, device, cfg):
+    def __init__(self, model, grad_mapping, n_samples, device, cfg, nm_mapping, norm_stats):
+        if not hasattr(model, "sign_step"):
+            model = _ContractSigns(model, nm_mapping, norm_stats, cfg.history_steps).to(device)
         if not grad_mapping:
             raise ValueError(
                 "SampledGradientPenalty requires a non-empty grad_mapping. "
                 "If you don't want gradient penalties, set grad_gain=0."
             )
-        if cfg.norm_type is None:
-            raise ValueError(
-                "SampledGradientPenalty requires normalization. "
-                "Set norm_type to 'min_max', 'abs_max', or 'z_score' in config."
-            )
-
         widths = {"Y": model.ny, "U": model.nu, "D": model.nd}
         for key, mask in grad_mapping.items():
             if tuple(mask.shape[-2:]) != (model.ny, widths[key]):
@@ -122,40 +63,69 @@ class SampledGradientPenalty:
         self.n_constrained = max(
             sum(int((m != 0).sum()) for m in self.signs.values()), 1)
         self.device = device
-        self.norm_type = cfg.norm_type
+        setpoints = set(cfg.grad_setpoints)
+        if model.hinges is not None:
+            setpoints.update(model.hinges.declared)
+        for module in model.modules():
+            if isinstance(module, Thermostat):
+                setpoints.update(module.setpoints)
+        commands = nm_mapping["U"]
+        unknown = setpoints.difference(commands)
+        if unknown:
+            raise ValueError(f"Unknown U setpoints: {sorted(unknown)}")
+        self.fixed = [i for i, c in enumerate(commands) if c in setpoints]
+        self.bounded = [j for j, i in enumerate(self.fixed) if commands[i] in cfg.grad_bounds]
+        for i in self.fixed:
+            if "U" in self.signs and self.signs["U"][:, i].any():
+                raise ValueError(f"Remove setpoint {commands[i]!r} from grad_path. "
+                                 "Neither setpoints nor thermostat hinges have a physical sign.")
+        unknown = cfg.grad_bounds.keys() - {c for k in "YUD" for c in nm_mapping[k]}
+        if unknown:
+            raise ValueError(f"Unknown grad_bounds columns: {sorted(unknown)}")
+        self.ranges = {}
+        for key in "YUD":
+            limits = []
+            for column in nm_mapping[key]:
+                stats = norm_stats[column]
+                lo, hi = cfg.grad_bounds.get(column, (stats["min"], stats["max"]))
+                if not isfinite(lo) or not isfinite(hi) or lo > hi:
+                    raise ValueError(f"Invalid grad_bounds for {column!r}")
+                if stats["min"] == stats["max"]:
+                    if not lo <= stats["min"] <= hi:
+                        raise ValueError(f"Constant {column!r} lies outside grad_bounds")
+                    lo = hi = stats["min"]
+                limits.append([lo, hi, stats["shift"], stats["stretch"]])
+            self.ranges[key] = torch.tensor(limits, device=device, dtype=torch.float32).reshape(-1, 4).T
         # Only the outputs a sign is declared on need differentiating.
         self.outputs = sorted({i for m in self.signs.values()
                                for i in (m != 0).any(dim=1).nonzero().squeeze(1).tolist()})
-        self.stateful = stateful_blocks(model) if isinstance(model, nn.Module) else []
+        self.stateful = stateful_blocks(model)
 
-    def _repeat_sample(self, nx: int) -> torch.Tensor:
-        """Return [n_samples, history_steps, nx] random inputs matching the
-        normalization range."""
-        if self.norm_type == "min_max":
-            sample = torch.rand(self.n_samples, nx, device=self.device)
-        elif self.norm_type == "abs_max":
-            sample = 2 * torch.rand(self.n_samples, nx, device=self.device) - 1
-        else:  # z_score
-            sample = torch.randn(self.n_samples, nx, device=self.device)
+    def _sample(self, key, reference=None):
+        lo, hi, shift, stretch = self.ranges[key]
+        values = lo + torch.rand(self.n_samples, len(lo), device=self.device) * (hi - lo)
+        h = self.model.history_steps
+        window = values[:, None].repeat(1, h, 1)
+        if key == "U" and self.fixed:
+            if reference is None or reference.size(1) < h:
+                raise ValueError("Setpoints require a recorded U history in physical units")
+            # Draw whole rows of paired commands, never independent setpoints.
+            context = reference.detach()[:, :h, self.fixed].to(self.device)
+            valid = torch.isfinite(context).all(dim=(1, 2))
+            for j in self.bounded:
+                i = self.fixed[j]
+                valid &= ((context[..., j] >= lo[i]) & (context[..., j] <= hi[i])).all(dim=1)
+            context = context[valid]
+            if not len(context):
+                raise ValueError("No feasible recorded setpoint history for grad_bounds")
+            rows = torch.randint(len(context), (self.n_samples,), device=self.device)
+            window[:, :, self.fixed] = context[rows]
+        return (window - shift) / stretch
 
-        return sample[:, None].repeat(1, self.model.history_steps, 1)
-
-    def compute(self):
-        """
-        Sample random inputs, compute Jacobians, return the mean sign
-        violation per sample and constrained entry.
-
-        Returns:
-            Scalar tensor, differentiable w.r.t. model parameters.
-        """
-
-        # Random inputs in normalized space (distribution matches norm_type).
-        # Buildings are slow-moving: sample a single state per trajectory and
-        # tile it across history_steps, so the building has been at that state for
-        # the entire history window rather than jumping randomly each step.
-        y = self._repeat_sample(self.model.ny)
-        u = self._repeat_sample(self.model.nu)
-        d = self._repeat_sample(self.model.nd)
+    def compute(self, reference=None):
+        y = self._sample("Y")
+        u = self._sample("U", reference)
+        d = self._sample("D")
         if self.model.hinges is not None:
             u = self.model.hinges(y, u)
         inputs = {"Y": y, "U": u, "D": d}
@@ -164,8 +134,15 @@ class SampledGradientPenalty:
 
         # From cold, and leaving the rollout's state as it found it.
         saved = [block.rollout_state() for block in self.stateful]
-        for block in self.stateful:
-            block.set_rollout_state(None)
+        try:
+            for block in self.stateful:
+                block.set_rollout_state(None)
+            return self._score(windows, leaves)
+        finally:
+            for block, state in zip(self.stateful, saved):
+                block.set_rollout_state(state)
+
+    def _score(self, windows, leaves):
         # cuDNN's fused kernels have no second derivative.
         with torch.backends.cudnn.flags(enabled=False):
             out = self.model.sign_step(*windows)
@@ -177,15 +154,6 @@ class SampledGradientPenalty:
                 for key, grad in zip(leaves, grads):
                     if grad is None:     # an input this output does not read
                         continue
-                    # Sum over the lags: the response to shifting the whole
-                    # (constant) window, i.e. a sustained change. Individual lag
-                    # coefficients have no physical sign — an older lag may go
-                    # negative to carry rate information — but their sum does.
-                    #   mask=+1 → penalize negative Jacobian entries
-                    #   mask=-1 → penalize positive Jacobian entries
-                    #   mask= 0 → no penalty (relu of 0 is 0)
+                    # Shift this column throughout the history, all else fixed.
                     total = total + relu(-grad.sum(dim=1) * self.signs[key][i]).sum()
-        for block, state in zip(self.stateful, saved):
-            block.set_rollout_state(state)
-
         return total / (self.n_samples * self.n_constrained)

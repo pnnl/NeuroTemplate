@@ -12,7 +12,7 @@ from pathlib import Path
 from neurotemplate.common.data_utils import get_grad_masks
 from neurotemplate.metrics.rollout import skill
 from neurotemplate.modeling.experiment import set_seeds
-from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty, signed_model
+from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty
 from neurotemplate.modeling.load import evaluate_trained, load_trained_dynamics
 from neurotemplate.modeling.contract import contract_model
 from neurotemplate.modeling.pipeline import render_reportcard, trained_heads, write_reportcard
@@ -21,16 +21,25 @@ from neurotemplate.hooks import load_modeling_hooks
 from neurotemplate._typing import beartype
 
 
-def _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats):
+def _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats, raw_dfs):
     """Compute the raw (gain=1) gradient sign penalty."""
     penalty = SampledGradientPenalty(
-        model=signed_model(contract_model(dyn_sys), nm_mapping, norm_stats, cfg.history_steps),
+        model=contract_model(dyn_sys), nm_mapping=nm_mapping, norm_stats=norm_stats,
         grad_mapping=grad_masks,
         n_samples=cfg.grad_n_samples,
         device=cfg.device,
         cfg=cfg,
     )
-    return penalty.compute().item()
+    import torch
+
+    h = cfg.history_steps
+    reference = None
+    if penalty.fixed:
+        windows = [torch.tensor(df[nm_mapping["U"]].to_numpy(), dtype=torch.float32)
+                   .unfold(0, h, h).transpose(1, 2) for df in raw_dfs if len(df) >= h]
+        if windows:
+            reference = torch.cat(windows)
+    return penalty.compute(reference).item()
 
 
 def _parse_data_arg(raw: str) -> list[str]:
@@ -124,7 +133,7 @@ def main() -> None:
               f"skill {skill(m.rmse, persistence_rmse[m.name]):.2f}")
 
     if grad_masks:
-        grad_penalty = _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats)
+        grad_penalty = _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats, raw_dfs)
         print(f"\nGrad Penalty (raw): {grad_penalty:.6f}")
     else:
         grad_penalty = None
