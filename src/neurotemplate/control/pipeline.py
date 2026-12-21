@@ -25,15 +25,12 @@ from neurotemplate.metrics.control import (
     ActuationMetrics,
     ComfortMetrics,
     EnergyMetrics,
-    JumpResponse,
     actuation_metrics,
     actuation_to_dict,
     comfort_metrics,
     comfort_to_dict,
     energy_metrics,
     hours_per_step,
-    response_audit,
-    response_to_dict,
 )
 from neurotemplate.control.losses import POWER, Objective, resolve_objective
 from neurotemplate.control.closed_loop import build_term_values, power_channels, power_term
@@ -59,11 +56,11 @@ class ControlResults:
     mean_abs_du: Optional[float]       # mean |ΔU| over every U column (physical units);
                                        # None: one command, no earlier one
     actuation: list[ActuationMetrics]  # per-control effort + saturation
-    response: list[JumpResponse]       # reaction to band jumps
     energy: Optional[EnergyMetrics]    # None if power_metric not implemented
     eval_time_s: float
     # Each term's mean window value on this rollout, before its gain.
     terms: dict[str, float] = field(default_factory=dict)
+    reference_response: dict = field(default_factory=dict)
 
 
 # ── Train (policy only) ──────────────────────────────────────────
@@ -153,7 +150,12 @@ def evaluate_closed_loop(
     # Plumb source_idx through `out` so plot_closed_loop can route per-batch.
     out["source_idx"] = source_idx
     out["issued"] = issued
-    return score_rollout(cfg, sysid_cfg, out, nm_mapping, norm_stats, eval_time_s), out
+    results = score_rollout(cfg, sysid_cfg, out, nm_mapping, norm_stats, eval_time_s)
+    if cfg.policy != "mpc":
+        from neurotemplate.control.reference import reference_response
+        results.reference_response = reference_response(
+            cl_system.nodes[0], issued, resolve_objective(cfg, nm_mapping), nm_mapping["U"])
+    return results, out
 
 
 def rollout_with_commands(cl_system, data: dict) -> tuple[dict, list]:
@@ -236,9 +238,6 @@ def score_rollout(
     recorded = [torch.tensor([float(norm_stats[c][side]) for c in u_cols])
                 for side in ("min", "max")]
     actuation = actuation_metrics(U, u_cols, low, high, u_lo, u_hi, *recorded, previous)
-    response = response_audit(
-        y_ctrl, lower, upper, U, regulated, u_cols, u_lo, u_hi,
-    )
 
     energy = None
     power_signal = power_term(cfg, nm_mapping)
@@ -260,7 +259,6 @@ def score_rollout(
         comfort=comfort,
         mean_abs_du=mean_abs_du,
         actuation=actuation,
-        response=response,
         energy=energy,
         eval_time_s=eval_time_s,
         terms={name: float(value.detach().mean())
@@ -302,10 +300,6 @@ def _flat_control_metrics(results: ControlResults, mapping=None) -> dict:
         for field in ("mean_abs_du", "frac_saturated", "frac_forced", "frac_beyond_data"):
             rows.add("control_", a.name, "U", "_" + field, getattr(a, field),
                      "physical" if field == "mean_abs_du" else "1")
-    for r in results.response:
-        for field in ("actuated", "resolved"):
-            rows.add("control_", r.name, "response", f"_{r.direction}_{field}",
-                     getattr(r, "frac_" + field), "1")
     for name, value in results.terms.items():
         rows.add("control_", name, "objective", "_term", value, "objective")
     if results.energy is not None:
@@ -328,7 +322,7 @@ def _control_metrics_dict(results: ControlResults) -> dict:
         "terms": results.terms,
         "comfort": comfort_to_dict(results.comfort),
         "actuation": actuation_to_dict(results.actuation),
-        "response": response_to_dict(results.response),
+        "reference_response": results.reference_response,
         "energy": None if results.energy is None else asdict(results.energy),
     }
 

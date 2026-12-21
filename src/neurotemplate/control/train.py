@@ -212,6 +212,11 @@ def train_control(cfg: ControlConfig,
         )
         write_reportcard(md, Path(cfg.savedir), logger=logger)
         log_control_results(logger, results)
+        if results.reference_response:
+            from neurotemplate.control.reference import plot_response
+            path = Path(cfg.savedir) / "reference_response.png"
+            plot_response(results.reference_response, path)
+            logger.log_artifact(path, artifact_path=RESULTS_DIR)
         logger.log_dict(objective_to_dict(balance, power_diag, notes,
                                           trained_balance),
                         name=f"{RESULTS_DIR}/objective_diagnostics.json")

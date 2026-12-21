@@ -363,7 +363,7 @@ A trained policy is one forward pass per step and MPC is a solve, so the choice 
 
 ## What every run reports
 
-`control_reportcard.md` opens with a verdict: comfort, the band-jump response, and a warning
+`control_reportcard.md` opens with a verdict: comfort and a warning
 for each check below that fired.
 The rest reports exceptions rather than inventories; each instrument's full
 output is a JSON file in the run's `results/` folder, and the headline
@@ -393,10 +393,13 @@ reportcard. These are instruments, read against a previous run or the best plan.
 
 - **Actuation**: mean step change per control, and time spent at each
   bound.
-- **Band-jump response**: for every step change in a band that left an
-  output out of band, whether a control moved, whether the output
-  followed, and whether it got back in. Pooled violation rates can rank
-  controllers backwards on exactly this.
+- **Reference sensitivity** for learned policies. Each curve shows the mean
+  change in the current command per unit change in one reference sample,
+  holding the rest of the policy window fixed. Preview zero is now. Up and
+  down probes use 1% of the observed reference range, clipped to that range.
+  Crossed bands are excluded. Constant references have no supported probes.
+  See `results/reference_response.png` and the counts in `control_metrics.json`.
+  These local slopes describe the controller, not the plant.
 
 **On demand, `nt control gap --run_id <run>`:** the policy beside the best open-loop plan on the same
 test windows, term by term, written to the run's `results/control_gap.md`. The plan is a free command per
