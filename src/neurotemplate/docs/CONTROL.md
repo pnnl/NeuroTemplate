@@ -372,12 +372,10 @@ reportcard. These are instruments, read against a previous run or the best plan.
 
 **Before training:**
 
-- **Command sensitivity**: per command, the share of recorded windows where
-  the surrogate's next outputs do not move with it at all (an exact zero
-  gradient: a saturated clamp, a dead unit, a command the model ignores). A
-  surrogate with no gradient path to its commands at all (numpy, `.detach()`,
-  an integer op inside it) is refused: nothing can be trained or planned
-  through it.
+- **Command connectivity** retains the share of sampled histories with zero
+  one-step autograd gradient across all lags and outputs. Gradient-based
+  control requires a path to U. A softened hinge can carry a gradient
+  even while the actual output stays flat.
 - **Objective balance**: each term's share of the objective on one real
   batch, with a warning when one term outweighs the rest combined. It is
   taken at the starting point, so it says a term is present, not that it is
@@ -455,3 +453,19 @@ results, _ = evaluate_closed_loop(cfg, sysid_cfg, cl_system, test_dfs,
 # one entry per weight a power term names
 results.energy.weighted_energy["Tariff"]
 ```
+
+### Model response to commands
+
+Control training saves `command_response.json`. Each entry gives the mean
+one-sided numerical slope in output units per command unit, starting at
+delay one and continuing for up to an hour within the training horizon.
+Up and down use separate pulses of 1% of the available command range,
+shortened at limits. Only the current command changes. Subsequent inputs
+hold their original current values and the surrogate feeds its predictions
+back. The report includes window counts in training file order and excludes
+unsupported probes from each mean. This measures model response only.
+
+For a direct check, call `metrics.sensitivity.command_response(system, frames,
+mapping, device, outputs=["Zone"], steps=12, bounds=cfg.control_bounds,
+norm_stats=stats)`. The underlying `numerical_sensitivity` accepts a function
+from current inputs to batched predictions by delay and output.
