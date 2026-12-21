@@ -24,6 +24,7 @@ from neurotemplate.control.train import train_control
 from neurotemplate.common.data_utils import get_data
 from neurotemplate.export import cli as export_cli
 from neurotemplate.export.dynamics import export_model
+from neurotemplate.modeling.cli import load as load_cli
 from neurotemplate.modeling.config import ModelingConfig
 from neurotemplate.modeling.contract import contract_model
 from neurotemplate.modeling.load import evaluate_run, load_trained_dynamics
@@ -136,12 +137,12 @@ device: cpu
     return model_run, train_control(control_cfg), plant_path
 
 
-def test_a_trained_surrogate_feeds_a_policy_run_and_both_reload(tmp_path, monkeypatch):
+def test_a_trained_surrogate_feeds_a_policy_run_and_both_reload(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)   # MLflow's default artifact root is ./mlruns
     model_run, policy_run, plant_path = _surrogate_then_policy(
         tmp_path, "mlp", FIXTURES / "nt_model.py")
 
-    dyn_sys, sysid_cfg, nm, _ = load_trained_dynamics(model_run.run_id)
+    dyn_sys, sysid_cfg, nm, stats = load_trained_dynamics(model_run.run_id)
     assert sysid_cfg.iters == 4
     assert [m.name for m in model_run.test_results.metrics] == nm["Y"]
 
@@ -155,6 +156,21 @@ def test_a_trained_surrogate_feeds_a_policy_run_and_both_reload(tmp_path, monkey
     assert cfg.sysid_run_id == model_run.run_id
     assert reloaded_sysid_cfg.model == "mlp"
     assert 0.0 <= policy_run.results.comfort_violation_rate <= 1.0
+
+    # A saved legacy sign disables only the raw penalty. The rest of the
+    # CLI evaluation must still publish its scores and report.
+    signs = tmp_path / "old_signs.json"
+    signs.write_text(json.dumps({nm["Y"][0]: {nm["U"][0]: -1}}))
+    legacy = replace(sysid_cfg, grad_setpoints=nm["U"], grad_path=str(signs))
+    monkeypatch.setattr(load_cli, "load_trained_dynamics", lambda **kw: (dyn_sys, legacy, nm, stats))
+    output = tmp_path / "legacy"
+    monkeypatch.setattr(sys, "argv", ["load", "--run_id", model_run.run_id, "--data",
+                                      str(plant_path), "--plot_dir", str(output), "--no_synth"])
+    load_cli.main()
+    assert "N/A (Remove setpoint" in capsys.readouterr().out
+    scores = (output / "stats.dat").read_text()
+    assert "rmse " in scores and "grad_penalty_raw" not in scores
+    assert (output / "reportcard.md").is_file()
 
     # The best plan runs on demand, from the finished run.
     plan, _ = gap_report(policy_run.run_id, starts=2)

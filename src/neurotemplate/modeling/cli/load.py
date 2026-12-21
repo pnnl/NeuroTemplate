@@ -9,10 +9,12 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+import torch
+
 from neurotemplate.common.data_utils import get_grad_masks
 from neurotemplate.metrics.rollout import skill
 from neurotemplate.modeling.experiment import set_seeds
-from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty
+from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty, SetpointSignError
 from neurotemplate.modeling.load import evaluate_trained, load_trained_dynamics
 from neurotemplate.modeling.contract import contract_model
 from neurotemplate.modeling.pipeline import render_reportcard, trained_heads, write_reportcard
@@ -30,7 +32,6 @@ def _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats, raw_dfs
         device=cfg.device,
         cfg=cfg,
     )
-    import torch
 
     h = cfg.history_steps
     reference = None
@@ -132,11 +133,15 @@ def main() -> None:
         print(f"  {m.name}: {m.rmse:.4f} vs {persistence_rmse[m.name]:.4f}, "
               f"skill {skill(m.rmse, persistence_rmse[m.name]):.2f}")
 
+    grad_penalty = None
     if grad_masks:
-        grad_penalty = _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats, raw_dfs)
-        print(f"\nGrad Penalty (raw): {grad_penalty:.6f}")
+        try:
+            grad_penalty = _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats, raw_dfs)
+        except SetpointSignError as exc:
+            print(f"\nGrad Penalty (raw): N/A ({exc})")
+        else:
+            print(f"\nGrad Penalty (raw): {grad_penalty:.6f}")
     else:
-        grad_penalty = None
         print("\nGrad Penalty (raw): N/A (no grad_path)")
 
     with open(plot_run_dir / "stats.dat", "w", encoding="utf-8") as f:

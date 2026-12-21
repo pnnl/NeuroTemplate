@@ -32,6 +32,10 @@ class _ContractSigns(nn.Module):
         return self.scale.normalize("Y", y_next)
 
 
+class SetpointSignError(ValueError):
+    """A legacy sign that must be removed before training."""
+
+
 class SampledGradientPenalty:
     """Score only declared partials of the next pre-activation output.
 
@@ -77,8 +81,9 @@ class SampledGradientPenalty:
         self.bounded = [j for j, i in enumerate(self.fixed) if commands[i] in cfg.grad_bounds]
         for i in self.fixed:
             if "U" in self.signs and self.signs["U"][:, i].any():
-                raise ValueError(f"Remove setpoint {commands[i]!r} from grad_path. "
-                                 "Neither setpoints nor thermostat hinges have a physical sign.")
+                raise SetpointSignError(
+                    f"Remove setpoint {commands[i]!r} from grad_path. "
+                    "Neither setpoints nor thermostat hinges have a physical sign.")
         unknown = cfg.grad_bounds.keys() - {c for k in "YUD" for c in nm_mapping[k]}
         if unknown:
             raise ValueError(f"Unknown grad_bounds columns: {sorted(unknown)}")
