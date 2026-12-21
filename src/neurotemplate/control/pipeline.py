@@ -18,7 +18,7 @@ from neurotemplate.common.fit import fit
 
 from neurotemplate.common.data_utils import NormStats, axis_label, parse_column_unit
 from neurotemplate.common.progress import Progress
-from neurotemplate.metrics.rollout import metric_key
+from neurotemplate.metrics.keys import MetricLog
 from neurotemplate.metrics.card import RESULTS_DIR, write_reportcard as _write_reportcard
 from neurotemplate.common.tracking import save_checkpoint
 from neurotemplate.metrics.control import (
@@ -278,11 +278,14 @@ def log_control_results(logger, results: ControlResults) -> None:
     """
     if logger is None:
         return
-    logger.log_metrics(_flat_control_metrics(results))
+    mapping = {}
+    logger.log_metrics(_flat_control_metrics(results, mapping))
+    logger.log_dict(mapping, name=f"{RESULTS_DIR}/metric_keys.json")
     logger.log_dict(_control_metrics_dict(results), name=f"{RESULTS_DIR}/control_metrics.json")
 
 
-def _flat_control_metrics(results: ControlResults) -> dict:
+def _flat_control_metrics(results: ControlResults, mapping=None) -> dict:
+    rows = MetricLog()
     prefix = "control"
     flat = {
         f"{prefix}_violation_rate": results.comfort_violation_rate,
@@ -291,26 +294,20 @@ def _flat_control_metrics(results: ControlResults) -> dict:
     if results.mean_abs_du is not None:
         flat[f"{prefix}_mean_abs_du"] = results.mean_abs_du
     for m in results.comfort:
-        safe = metric_key(m.name)
-        flat[f"{prefix}_{safe}_violation_rate"] = m.violation_rate
-        flat[f"{prefix}_{safe}_mean_exceedance"] = m.mean_exceedance
-        flat[f"{prefix}_{safe}_rms_exceedance"] = m.rms_exceedance
-        flat[f"{prefix}_{safe}_mean_violation"] = m.mean_violation
-        flat[f"{prefix}_{safe}_max_violation"] = m.max_violation
-        flat[f"{prefix}_{safe}_degree_hours"] = m.degree_hours
+        for field in ("violation_rate", "mean_exceedance", "rms_exceedance",
+                      "mean_violation", "max_violation", "degree_hours"):
+            units = {"violation_rate": "1", "degree_hours": "degree hours"}.get(field, "physical")
+            rows.add("control_", m.name, "regulated", "_" + field, getattr(m, field), units)
     for a in results.actuation:
-        safe = metric_key(a.name)
-        if a.mean_abs_du is not None:
-            flat[f"{prefix}_{safe}_mean_abs_du"] = a.mean_abs_du
-        flat[f"{prefix}_{safe}_frac_saturated"] = a.frac_saturated
-        flat[f"{prefix}_{safe}_frac_forced"] = a.frac_forced
-        flat[f"{prefix}_{safe}_frac_beyond_data"] = a.frac_beyond_data
+        for field in ("mean_abs_du", "frac_saturated", "frac_forced", "frac_beyond_data"):
+            rows.add("control_", a.name, "U", "_" + field, getattr(a, field),
+                     "physical" if field == "mean_abs_du" else "1")
     for r in results.response:
-        safe = f"{metric_key(r.name)}_{r.direction}"
-        flat[f"{prefix}_{safe}_actuated"] = r.frac_actuated
-        flat[f"{prefix}_{safe}_resolved"] = r.frac_resolved
+        for field in ("actuated", "resolved"):
+            rows.add("control_", r.name, "response", f"_{r.direction}_{field}",
+                     getattr(r, "frac_" + field), "1")
     for name, value in results.terms.items():
-        flat[f"{prefix}_{metric_key(name)}_term"] = value
+        rows.add("control_", name, "objective", "_term", value, "objective")
     if results.energy is not None:
         flat[f"{prefix}_mean_power"] = results.energy.mean_power
         flat[f"{prefix}_total_energy"] = results.energy.total_energy
@@ -319,8 +316,8 @@ def _flat_control_metrics(results: ControlResults) -> dict:
         flat[f"{prefix}_min_power"] = results.energy.min_power
         flat[f"{prefix}_frac_negative_power"] = results.energy.frac_negative
         for name, value in results.energy.weighted_energy.items():
-            flat[f"{prefix}_{metric_key(name)}_weighted_energy"] = value
-    return flat
+            rows.add("control_", name, "weight", "_weighted_energy", value, "energy × weight")
+    return rows.allocate(flat, mapping if mapping is not None else {})
 
 
 def _control_metrics_dict(results: ControlResults) -> dict:

@@ -49,10 +49,11 @@ from neurotemplate.common.data_utils import (
 )
 from neurotemplate.modeling.experiment import fit_dynamics, set_seeds
 from neurotemplate.modeling.heads import HeadStack, RegressionHead
+from neurotemplate.metrics.keys import MetricLog
 from neurotemplate.metrics.rollout import (
     ChannelMetrics,
     RolloutStability,
-    metric_key,
+
     metrics_to_dict,
     per_channel_metrics,
     rollout_stability,
@@ -484,18 +485,19 @@ def log_test_results(
         return
 
     persistence_rmse = {m.name: m.rmse for m in test_results.persistence}
-    flat: dict[str, float] = {"test_rmse": test_results.normalized_rmse}
+    flat = {"test_rmse": test_results.normalized_rmse,
+            "test_normalized_rmse": test_results.normalized_rmse}
+    rows = MetricLog()
     for m in test_results.metrics:
-        safe = metric_key(m.name)
-        flat[f"test_{safe}_rmse"] = m.rmse
-        flat[f"persistence_{safe}_rmse"] = persistence_rmse[m.name]
-        channel_skill = skill(m.rmse, persistence_rmse[m.name])
-        if not math.isnan(channel_skill):
-            flat[f"test_{safe}_skill"] = channel_skill
+        baseline = persistence_rmse[m.name]
+        rows.add("test_", m.name, "Y", "_rmse", m.rmse, "physical")
+        rows.add("persistence_", m.name, "Y", "_rmse", baseline, "physical")
+        score = skill(m.rmse, baseline)
+        rows.add("test_", m.name, "Y", "_skill", None if math.isnan(score) else score, "1")
     for st in test_results.stability:
-        flat[f"test_{metric_key(st.name)}_drift_ratio"] = st.drift_ratio
+        rows.add("test_", st.name, "Y", "_drift_ratio", st.drift_ratio, "1")
     for w in test_results.whiteness:
-        flat[f"test_{metric_key(w.name)}_white"] = float(w.white)
+        rows.add("test_", w.name, "Y", "_white", float(w.white), "1")
     if test_results.physics is not None:
         # One gate number to sort a leaderboard by, plus per-(scenario, channel)
         # detail — so a channel someone does not care about can be excluded from
@@ -505,11 +507,13 @@ def log_test_results(
         )
         flat["physics_checks_total"] = float(len(test_results.physics))
         for r in test_results.physics:
-            key = metric_key(r.key)
-            flat[f"physics_{key}"] = r.value
-            flat[f"physics_{key}_passed"] = float(r.passed)
+            rows.add("physics_", r.channel, "physics", "", r.value, "scenario", scenario=r.name)
+            rows.add("physics_", r.channel, "physics", "_passed", float(r.passed), "1",
+                     scenario=r.name)
 
-    logger.log_metrics(flat)
+    mapping = {}
+    logger.log_metrics(rows.allocate(flat, mapping))
+    logger.log_dict(mapping, name=f"{RESULTS_DIR}/metric_keys.json")
     results = {
         "test_metrics.json": metrics_to_dict(test_results.metrics),
         "persistence_metrics.json": metrics_to_dict(test_results.persistence),
@@ -536,6 +540,7 @@ def run_summary_metrics(test_results: TestResults) -> dict[str, float]:
     skills = [skill(m.rmse, persistence_rmse[m.name]) for m in test_results.metrics]
     return {
         "test_rmse": test_results.normalized_rmse,
+        "test_normalized_rmse": test_results.normalized_rmse,
         "worst_channel_skill": min(x for x in skills if not math.isnan(x)),
     }
 
