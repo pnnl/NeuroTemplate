@@ -77,6 +77,12 @@ def _verdict_section(results, balance: Optional[ObjectiveBalance],
         lines = ["- **Comfort unavailable** because a command or comfort outcome was nonfinite."]
     if results.reference_response:
         lines.append(f"- Reference sensitivity by preview step in `{RESULTS_DIR}/reference_response.png`.")
+    elif arch["family"] == "mpc":
+        lines.append("- Reference sensitivity unavailable for MPC.")
+    elif "R" not in arch["inputs"]:
+        lines.append("- Reference sensitivity unavailable. The policy reads no reference input.")
+    else:
+        lines.append("- Reference sensitivity unavailable. No policy windows were probed.")
     if power is not None and power.frac_dead > DEAD_POWER_AT:
         lines.append(f"- ⚠️ No gradient through power on {power.frac_dead * 100:.0f}% of "
                      "scored steps: a clamp on the power path (Objective).")
