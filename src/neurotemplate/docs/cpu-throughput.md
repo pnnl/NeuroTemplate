@@ -19,8 +19,22 @@ every 100 ms. Shared pages can be counted more than once.
 | 2 | 10.23, 10.24, 10.60 | 1319, 1326, 1150 | 0 |
 | 4 | 11.48, 11.33, 11.83 | 1945, 1924, 1989 | 0 |
 
-One worker was fastest on this small job. Measure longer fits on the target
-machine before increasing concurrency.
+One worker was fastest on this small job. In a separate review measurement
+on the same hardware, eight independent MLP fits of 1,500 iterations each
+benefited from more workers. Those trials used fresh interpreters, SQLite
+tracking, reportcards, plots and one Torch thread per process. Memory is
+sampled process-tree RSS.
+
+| Workers | Seconds for eight fits | Peak MiB | Failed fits |
+|---|---|---|---|
+| 1 | 72.2, 68.0 | 936, 1310 | 0 |
+| 2 | 51.9, 40.6 | 1904, 2059 | 0 |
+| 4 | 29.7, 29.9 | 2935, 3085 | 0 |
+
+Four workers cut the mean time from 70.1 to 29.8 seconds for these longer
+fits, at higher memory cost. The two workloads also differ in fit count and
+plotting. Measure the intended workload on the target machine before choosing
+a worker count.
 
 ## Known inputs in one NSSM rollout
 
