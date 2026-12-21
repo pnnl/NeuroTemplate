@@ -1,4 +1,6 @@
 """Current policy response to one reference sample at each preview offset."""
+import copy
+
 import torch
 
 from neurotemplate.metrics.sensitivity import numerical_sensitivity
@@ -7,6 +9,9 @@ from neurotemplate.metrics.sensitivity import numerical_sensitivity
 def reference_response(policy, issued, objective, commands):
     if "R" not in policy.input_keys:
         return {}
+    # Policy modules track rollout steps. Probing must leave that state alone.
+    net = copy.deepcopy(policy.callable)
+    evaluate_policy = getattr(net, "probe", net)
     names = objective.r_columns
     index = list(policy.input_keys).index("R")
     window = policy.input_map["R"]
@@ -31,7 +36,7 @@ def reference_response(policy, issued, objective, commands):
             changed[:, row] = probe
             inputs = args.copy()
             inputs[index] = changed.flatten(1)
-            return policy.callable(*inputs)[:, None, :]
+            return evaluate_policy(*inputs)[:, None, :]
 
         current = refs[:, row]
         response[str(ahead)] = numerical_sensitivity(

@@ -19,3 +19,21 @@ def test_preview_response_uses_current_command_and_fixed_history(tmp_path):
             assert probe["by_delay"]["heat"] == pytest.approx([slope], abs=1e-5)
     plot_response(result, tmp_path / "response.png")
     assert (tmp_path / "response.png").is_file()
+
+
+def test_crossing_probe_is_excluded_but_real_crossing_still_raises():
+    from neurotemplate.control.policy import _PerStepBounds
+    from torch import nn
+
+    net = _PerStepBounds(nn.Linear(2, 1), ["u"], {"u": ["low", ["high", -.5]]},
+                         ["u"], torch.zeros(1), torch.ones(1),
+                         {"low": (0, 0, 2, 0), "high": (0, 0, 2, 1)})
+    policy = SimpleNamespace(input_keys=["R"], input_map={"R": {"past": 0, "future": 0}},
+                             callable=net)
+    refs = torch.tensor([[1., 1.5], [2., 4.]])
+    result = reference_response(policy, [([refs], None)],
+                                SimpleNamespace(r_columns=["low", "high"], bands=[]), ["u"])
+    assert result["0"]["low"]["up"]["unsupported"] == 2
+    assert net.steps_taken == 0
+    with pytest.raises(ValueError, match="crosses"):
+        net(torch.tensor([[1.01, 1.5]]))
