@@ -55,6 +55,14 @@ The batch updates `summary.json` as runs finish. A failed run leaves unrelated
 jobs running and causes a nonzero exit. Ctrl-C stops the pool and records
 unfinished jobs.
 
+For each config with multiple seeds, the batch writes a comparison to
+`summary.md` and the `aggregates` list in `summary.json`. Each metric includes
+its minimum, median, maximum and sample count. Model summaries include channel
+RMSE, physics pass counts and slow thermal time constants where available.
+Only successful runs with finite values contribute. Incomplete groups show
+the number of completed runs out of the requested total. A null unit means
+the metric has no registered unit.
+
 For open-loop `nssm` training, `--set batch_known_inputs=true` computes the
 command and disturbance networks across time before predicting outputs.
 This is independent of worker count. It defaults to false. Feedback,

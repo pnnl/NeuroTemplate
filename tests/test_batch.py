@@ -49,6 +49,7 @@ train.run_summary_metrics = lambda result: dict(original(result), test_mae=0.75)
     assert "test_mae" not in models[1]["metrics"]
     controls = [(str(i), replace(control, sysid_run_id=row["run_id"]))
                 for i, row in enumerate(models)]
+    controls.append(("0", replace(controls[0][1], seed=11)))
     controls.append(("broken", replace(control, sysid_run_id="missing")))
     policies = run_batch(controls, 2, tmp_path / "controls")
     assert policies[-1]["status"] == "failed" and policies[-1]["error"]
@@ -63,7 +64,12 @@ train.run_summary_metrics = lambda result: dict(original(result), test_mae=0.75)
             snapshot, cfg = (("nt_model.py", model_cfg) if row is model_row
                              else ("nt_control.py", control))
             assert (artifacts / snapshot).read_text() == Path(cfg.user_hooks_path).read_text()
-    assert json.loads(Path("controls/summary.json").read_text())["runs"] == policies
+    summary = json.loads(Path("controls/summary.json").read_text())
+    assert summary["runs"] == policies
+    group, = summary["aggregates"]
+    assert group["plant"] == models[0]["run_id"]
+    assert group["completed"] == group["total"] == 2
+    assert group["metrics"]["control_violation_rate"]["count"] == 2
 
 
 def test_batch_rejects_gpu(tmp_path):
@@ -145,7 +151,15 @@ pipeline.get_sw_dict_multi = record_windows
         out = Path(str(workers))
         main(["model", "batch", "--configs", "fixture.yaml", "--seeds", "5,17",
               "--workers", str(workers), "--output", str(out)])
-        rows = json.loads((out / "summary.json").read_text())["runs"]
+        summary = json.loads((out / "summary.json").read_text())
+        rows = summary["runs"]
+        group, = summary["aggregates"]
+        assert group["seeds"] == [5, 17]
+        assert group["status"] == "complete"
+        assert group["metrics"]["test_rmse"]["median"] == sum(
+            r["metrics"]["test_rmse"] for r in rows) / 2
+        assert any(k.startswith("rmse/") for k in group["metrics"])
+        assert "2/2 runs complete" in (out / "summary.md").read_text()
         assert [r["seed"] for r in rows] == [5, 17]
         assert len({r["run_id"] for r in rows}) == 2
         for row in rows:
@@ -157,7 +171,7 @@ pipeline.get_sw_dict_multi = record_windows
         assert records[0] and records[0] != records[1]
         assert [s for s in records[0] if s.startswith("origins ")] == [
             s for s in records[1] if s.startswith("origins ")]
-        return records, [r["metrics"] for r in rows]
+        return records, [r["metrics"] for r in rows], group
 
     assert launch(1) == launch(2)
 
@@ -190,6 +204,10 @@ def block_mapping(mapping, cfg):
                      2, tmp_path / "pool")
     assert [r["status"] for r in runs] == ["complete", "complete", "failed", "complete"]
     assert "code 17" in runs[2]["error"]
+    group, = json.loads(Path("pool/summary.json").read_text())["aggregates"]
+    assert group["completed"] == 3 and group["status"] == "incomplete"
+    assert group["metrics"]["test_rmse"]["count"] == 3
+    assert "3/4 runs complete" in Path("pool/summary.md").read_text()
 
 
 def test_automatic_thread_budget(tmp_path, monkeypatch):
@@ -201,3 +219,21 @@ def test_automatic_thread_budget(tmp_path, monkeypatch):
     assert [r["threads"] for r in runs] == [3, 2]
     jobs, _ = _expand([("a", cfg)], tmp_path, 24)
     assert jobs[0].cfg.threads == 1
+
+
+def test_summary_separates_configs_and_counts_available_metrics():
+    from neurotemplate.metrics.seed_summary import aggregate_seeds, render_summary
+
+    def run(config, seed, value):
+        return dict(config=config, seed=seed, plant=None, status="complete",
+                    metrics={"tau_slow/room": value, "physics/decay | room": value},
+                    units={"tau_slow/room": "h"}, physics_passed={"physics/decay | room": seed == 1})
+
+    groups = aggregate_seeds([run("a", 1, 2), run("b", 1, 10), run("a", 2, 4),
+                              run("b", 2, None), run("single", 1, 0)])
+    first, second = groups
+    assert first["metrics"]["tau_slow/room"] == dict(min=2, median=3, max=4, unit="h", count=2)
+    assert first["metrics"]["physics/decay | room"]["passed"] == 1
+    assert second["metrics"]["tau_slow/room"]["count"] == 1
+    assert second["metrics"]["tau_slow/room"]["median"] == 10
+    assert r"decay \| room" in render_summary(groups)

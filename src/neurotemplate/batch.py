@@ -5,6 +5,7 @@ import argparse
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, replace
 import json
+import math
 import multiprocessing as mp
 from multiprocessing.connection import wait
 import os
@@ -19,6 +20,7 @@ from neurotemplate.common.config import (
     worker_threads,
 )
 from neurotemplate.control.config import ControlConfig
+from neurotemplate.metrics.seed_summary import aggregate_seeds, render_summary
 from neurotemplate.modeling.config import ModelingConfig
 
 
@@ -31,6 +33,7 @@ class Job:
 
 def _train(job, on_start):
     from neurotemplate.common.tracking import load_mlflow
+    from neurotemplate.metrics.card import RESULTS_DIR
     from neurotemplate.metrics.run_summary import RUN_SUMMARY_NAME
 
     cfg = job.cfg
@@ -46,9 +49,28 @@ def _train(job, on_start):
         units = {"control_violation_rate": "fraction", "control_mean_abs_du": "command units"}
 
     mlflow = load_mlflow()
-    metrics = mlflow.artifacts.load_dict(f"runs:/{result.run_id}/{RUN_SUMMARY_NAME}")["metrics"]
-    return dict(metrics=metrics,
-                units={name: units.get(name) for name in metrics})
+    uri = f"runs:/{result.run_id}"
+    metrics = mlflow.artifacts.load_dict(f"{uri}/{RUN_SUMMARY_NAME}")["metrics"]
+    passed = {}
+    if isinstance(cfg, ModelingConfig):
+        for channel in result.test_results.metrics:
+            key = f"rmse/{channel.name}"
+            metrics[key] = channel.rmse
+            units[key] = "channel units"
+        for check in result.test_results.physics or []:
+            key = f"physics/{check.key}"
+            metrics[key] = check.value
+            passed[key] = bool(check.passed)
+        arch = mlflow.artifacts.load_dict(f"{uri}/{RESULTS_DIR}/architecture.json")
+        for block in arch["blocks"].values():
+            if block.get("network_time_constants_h"):
+                key = f"tau_slow/{block['zone']}"
+                metrics[key] = max(block["network_time_constants_h"])
+                units[key] = "h"
+
+    return dict(metrics={k: float(v) if v is not None and math.isfinite(v) else None
+                         for k, v in metrics.items()},
+                units={name: units.get(name) for name in metrics}, physics_passed=passed)
 
 
 def _worker(pipe):
@@ -125,6 +147,7 @@ def _launch(pipe, job, row):
 
 def _expand(configs, root, workers):
     jobs, runs, seen = [], [], set()
+    labels = {}
     for path, cfg in configs:
         if cfg.device is not None and str(cfg.device) != "cpu":
             raise ValueError("Batch training requires device=cpu")
@@ -133,13 +156,14 @@ def _expand(configs, root, workers):
         cfg.validate()
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise ValueError("Each seed must be -1 or an unsigned 32-bit integer")
-        key = Path(path).resolve(), seed
+        path = labels.setdefault(Path(path).resolve(), str(path))
+        key = path, seed
         if key in seen:
             raise ValueError(f"Duplicate seed {seed} for {path}")
         seen.add(key)
         directory = root / str(len(jobs))
-        jobs.append(Job(str(path), replace(cfg, savedir=str(directory / "scratch")), directory))
-        runs.append(dict(config=str(path), seed=seed, threads=cfg.threads,
+        jobs.append(Job(path, replace(cfg, savedir=str(directory / "scratch")), directory))
+        runs.append(dict(config=path, seed=seed, threads=cfg.threads,
                          plant=getattr(cfg, "sysid_run_id", None), status="pending",
                          log=str(directory / "train.log")))
         print(f"{path} seed={seed}")
@@ -149,7 +173,6 @@ def _expand(configs, root, workers):
 def run_batch(configs, workers, root):
     if workers < 1:
         raise ValueError("--workers must be positive")
-    configs = list(configs)
     jobs, runs = _expand(configs, root, workers)
     print(f"{len(jobs)} fits, up to {workers} workers. Summary: {root / 'summary.json'}",
           flush=True)
@@ -159,10 +182,17 @@ def run_batch(configs, workers, root):
     for job in jobs:
         job.directory.mkdir()
 
-    def publish():
+    def publish(*, final=False):
         tmp = root / "summary.tmp"
-        tmp.write_text(json.dumps(dict(workers=workers, runs=runs), indent=2))
+        summary = dict(workers=workers, runs=runs)
+        if final:
+            summary["aggregates"] = aggregate_seeds(runs)
+        tmp.write_text(json.dumps(summary, indent=2, allow_nan=False))
         tmp.replace(root / "summary.json")
+        if final and summary["aggregates"]:
+            report = root / "summary.md"
+            report.write_text(render_summary(summary["aggregates"]), encoding="utf-8")
+            print(f"Multi-seed report: {report}")
 
     publish()
     try:
@@ -185,7 +215,7 @@ def run_batch(configs, workers, root):
                 now = time.monotonic()
                 run.update(status="incomplete", error="Batch stopped before completion",
                            elapsed_s=now - run.pop("started", now))
-        publish()
+        publish(final=True)
         for run, job in zip(runs, jobs):
             if run["status"] != "complete" and "run_id" in run:
                 client = mlflow.MlflowClient(tracking_uri=job.cfg.location)
