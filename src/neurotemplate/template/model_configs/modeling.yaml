@@ -96,6 +96,12 @@ threads: 1
 # rendered on the reportcard — the ensemble adds error bars around that one
 # artifact, it does not change what you get.
 ensemble_seeds: 1
+# Maximum simultaneous CPU fits in a standalone ensemble, including its primary.
+# A batch uses its global --workers limit instead.
+ensemble_workers: 1
+# Precompute known commands and disturbances for eligible open-loop nssm models.
+# Floating-point rounding can differ over long horizons.
+batch_known_inputs: false
 
 # ---- Logging -----------------------------------------------------------------
 # Where runs are recorded (an MLflow tracking URI), the experiment they go

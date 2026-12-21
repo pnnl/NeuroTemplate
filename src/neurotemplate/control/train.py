@@ -76,7 +76,7 @@ class TrainedPolicy:
 
 @beartype
 def train_control(cfg: ControlConfig,
-                  config_path: Optional[str] = None) -> TrainedPolicy:
+                  config_path: Optional[str] = None, *, on_start=None) -> TrainedPolicy:
     """Train, evaluate and log one policy as its own MLflow run.
 
     `cfg` comes from `load_config` or is built in code; it is validated
@@ -168,6 +168,8 @@ def train_control(cfg: ControlConfig,
         stdout=["train_loss", "dev_loss"] + [f"train_{k}" for k in term_keys],
         logout=["train_loss", "dev_loss", "time"] + term_keys,
     ) as logger:
+        if on_start is not None:
+            on_start(logger.run.info)
         snapshot_hooks(hooks, CONTROL_SNAPSHOT, logger)
         logger.log_dict(nm_mapping, name="nm_mapping.json")
         best_dev = train_time_s = trained_balance = None

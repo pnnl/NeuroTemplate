@@ -81,6 +81,7 @@ def tracked_run(
     *,
     stdout: list[str],
     logout: list[str],
+    defer_completion: bool = False,
 ) -> Iterator[RunLogger]:
     """Open the top-level MLflow run for `cfg`, and always close it.
 
@@ -109,7 +110,13 @@ def tracked_run(
         logger.fail()
         shutil.rmtree(logger.savedir, ignore_errors=True)
         raise
-    logger.clean_up()
+    if defer_completion:
+        # Release this worker's active run. The batch dispatcher closes it
+        # after the other members and the final report succeed or fail.
+        shutil.rmtree(logger.savedir)
+        load_mlflow().end_run(status="RUNNING")
+    else:
+        logger.clean_up()
 
 
 def artifact_file(run_id: str, name: str) -> Path:

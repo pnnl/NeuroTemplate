@@ -152,6 +152,10 @@ class ModelingConfig(TimedWindows):
     # logged, plotted, and rendered on the reportcard — the ensemble adds
     # error bars around that one artifact, it does not change what you get.
     ensemble_seeds: int = 1
+    # Standalone training only. A batch uses its single --workers budget.
+    ensemble_workers: int = 1
+    # Open-loop NSSM only. Keep ordinary stepwise arithmetic by default.
+    batch_known_inputs: bool = False
 
     # ---- LOGGING -------------------------------------------------------------
     savedir: str = field(default_factory=default_savedir)
@@ -177,9 +181,13 @@ class ModelingConfig(TimedWindows):
     synth_n_plot: int = 4
 
     def validate(self) -> None:
+        if type(self.ensemble_workers) is not int or type(self.ensemble_seeds) is not int:
+            raise ValueError("ensemble_workers and ensemble_seeds must be integers")
+        if type(self.batch_known_inputs) is not bool:
+            raise ValueError("batch_known_inputs must be true or false")
         for name in [
             "batch_size", "log2_hidden_size", "num_layers",
-            "ensemble_seeds",
+            "ensemble_seeds", "ensemble_workers",
         ]:
             check_positive(self, name)
         check_positive(self, "iters")

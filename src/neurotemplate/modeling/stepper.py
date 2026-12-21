@@ -90,7 +90,9 @@ class Stepper(nn.Module):
         normalised: what the gradient sign penalty differentiates. Every
         head's activation is monotone increasing, so the signs it checks are the
         activated output's too."""
-        z = self.core(y, u, d)
+        return self.with_residual(self.core(y, u, d), y)
+
+    def with_residual(self, z, y):
         return torch.where(self.residual_mask, z + y[:, -1], z)
 
     def rows_wanted(self) -> Optional[int]:
@@ -107,7 +109,9 @@ class Stepper(nn.Module):
         d = self.scale.normalize("D", d)
         if self.hinges is not None:
             u = self.hinges(y, u)
-        z = self.sign_step(y, u, d)
+        return self.output(self.sign_step(y, u, d))
+
+    def output(self, z):
         if self.head_stack is not None:
             z = self.head_stack(z)
         return self.scale.physical_y(z)

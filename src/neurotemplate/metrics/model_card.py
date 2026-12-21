@@ -527,7 +527,7 @@ def _rollout_section(flagged: list[RolloutStability], test_horizon) -> Optional[
 # ── Hyperparameters ───────────────────────────────────────────────
 
 
-def _hyperparameters_line(cfg: ModelingConfig) -> str:
+def hyperparameters_line(cfg: ModelingConfig) -> str:
     gains = ", ".join(f"{name} {gain}" for name, gain in
                       (("ref", cfg.ref_gain), ("grad", cfg.grad_gain)) if gain != 0)
     return _section("Hyperparameters", (
@@ -558,6 +558,7 @@ def render_reportcard(
     train_time_s: Optional[float] = None,
     test_time_s: Optional[float] = None,
     split_sizes: Optional[dict[str, dict[str, int]]] = None,
+    body_only: bool = False,
 ) -> str:
     """
     Render a markdown reportcard for one training run.
@@ -611,8 +612,12 @@ def render_reportcard(
         _whiteness_section(white),
         None if physics is None else _physics_section(physics, cfg.synth_hours, physics_steps),
         _rollout_section(flagged, cfg.test_horizon),
-        _ensemble_section(ensemble),
     ]
     parts += [p for p in optional if p is not None]
-    parts.append(_hyperparameters_line(cfg))
-    return "\n".join(parts)
+    body = "\n".join(parts)
+    return body if body_only else finish_reportcard(body, ensemble, hyperparameters_line(cfg))
+
+
+def finish_reportcard(body, ensemble, footer):
+    """Use the same section order when a batch supplies the spread later."""
+    return "\n".join(p for p in (body, _ensemble_section(ensemble), footer) if p is not None)
