@@ -47,7 +47,7 @@ nt control batch --configs comfort economic --seeds 0,1,2 --workers 4
 
 Each combination of config and seed gets an independent MLflow run, checkpoint,
 reportcard and log. The first command runs nine fits, up to four at once.
-The worker limit defaults to one. Use `-1` for a random seed. Duplicate seeds
+Each training process uses one Torch CPU thread. The worker limit defaults to one. Use `-1` for a random seed. Duplicate seeds
 within a config are rejected. Use a Python main guard in scripts.
 
 The output directory must be new and defaults to `batch-<random id>`.

@@ -85,10 +85,6 @@ seed: -1
 # cpu, cuda or mps.
 # null: cuda if available, else cpu.
 device: null
-# Torch CPU threads for this run; None means one per core. These models are
-# small enough that one thread was fastest for every family and batch size
-# measured.
-threads: 1
 # Precompute known commands and disturbances for eligible open-loop nssm models.
 # Floating-point rounding can differ over long horizons.
 batch_known_inputs: false

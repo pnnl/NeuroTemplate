@@ -17,7 +17,6 @@ import traceback
 
 from neurotemplate.common.config import (
     CONTROL_CONFIG_DIR, MODEL_CONFIG_DIR, load_config, parse_set_args, resolve_config_path,
-    worker_threads,
 )
 from neurotemplate.control.config import ControlConfig
 from neurotemplate.metrics.seed_summary import aggregate_seeds, render_summary
@@ -145,14 +144,14 @@ def _launch(pipe, job, row):
     pipe.send(job)
 
 
-def _expand(configs, root, workers):
+def _expand(configs, root):
     jobs, runs, seen = [], [], set()
     labels = {}
     for path, cfg in configs:
         if cfg.device is not None and str(cfg.device) != "cpu":
             raise ValueError("Batch training requires device=cpu")
         seed = secrets.randbelow(2**31) if cfg.seed == -1 else cfg.seed
-        cfg = replace(cfg, seed=seed, device="cpu", threads=worker_threads(cfg.threads, workers))
+        cfg = replace(cfg, seed=seed, device="cpu")
         cfg.validate()
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise ValueError("Each seed must be -1 or an unsigned 32-bit integer")
@@ -163,7 +162,7 @@ def _expand(configs, root, workers):
         seen.add(key)
         directory = root / str(len(jobs))
         jobs.append(Job(path, replace(cfg, savedir=str(directory / "scratch")), directory))
-        runs.append(dict(config=path, seed=seed, threads=cfg.threads,
+        runs.append(dict(config=path, seed=seed, threads=1,
                          plant=getattr(cfg, "sysid_run_id", None), status="pending",
                          log=str(directory / "train.log")))
         print(f"{path} seed={seed}")
@@ -173,7 +172,7 @@ def _expand(configs, root, workers):
 def run_batch(configs, workers, root):
     if workers < 1:
         raise ValueError("--workers must be positive")
-    jobs, runs = _expand(configs, root, workers)
+    jobs, runs = _expand(configs, root)
     print(f"{len(jobs)} fits, up to {workers} workers. Summary: {root / 'summary.json'}",
           flush=True)
     if root.exists():

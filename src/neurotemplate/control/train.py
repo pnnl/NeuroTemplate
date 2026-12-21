@@ -23,13 +23,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+import torch
+
 from neurotemplate._typing import beartype
 
 from neurotemplate.metrics.card import RESULTS_DIR
 from neurotemplate.metrics.run_summary import write_run_summary
 from neurotemplate.common.data_file import MODEL_ROLES, load_data_file
 from neurotemplate.common.tracking import load_mlflow, save_checkpoint, tracked_run
-from neurotemplate.modeling.experiment import resolve_device, set_seeds, set_threads
+from neurotemplate.modeling.experiment import resolve_device, set_seeds
 
 from neurotemplate.control.config import ControlConfig
 from neurotemplate.control.load import load_frozen_dynamics
@@ -88,7 +90,7 @@ def train_control(cfg: ControlConfig,
     cfg = deepcopy(cfg)
     cfg.validate()
     cfg.device = resolve_device(cfg.device)
-    set_threads(cfg.threads)
+    torch.set_num_threads(1)
     cfg.seed = set_seeds(cfg.seed)
 
     # Point MLflow at the sys-id tracking store *before* loading the run.

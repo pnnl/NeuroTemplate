@@ -78,13 +78,17 @@ def test_batch_rejects_gpu(tmp_path):
 
 
 def test_random_batch_seed_matches_standalone(tmp_path, monkeypatch):
+    import torch
     from neurotemplate.modeling.train import train_model
 
     monkeypatch.chdir(tmp_path)
     model, _ = configs(tmp_path)
     run, = run_batch([("fixture", model)], 1, tmp_path / "pool")
     assert run["seed"] >= 0
+    assert run["threads"] == 1
+    torch.set_num_threads(2)
     serial = train_model(replace(model, seed=run["seed"]))
+    assert torch.get_num_threads() == 1
     assert run["metrics"]["test_rmse"] == serial.test_results.normalized_rmse
 
 
@@ -208,17 +212,6 @@ def block_mapping(mapping, cfg):
     assert group["completed"] == 3 and group["status"] == "incomplete"
     assert group["metrics"]["test_rmse"]["count"] == 3
     assert "3/4 runs complete" in Path("pool/summary.md").read_text()
-
-
-def test_automatic_thread_budget(tmp_path, monkeypatch):
-    from neurotemplate.batch import _expand
-    monkeypatch.setattr("os.cpu_count", lambda: 12)
-    cfg = ModelingConfig(threads=None)
-    jobs, runs = _expand([("a", cfg), ("b", replace(cfg, threads=2))], tmp_path, 4)
-    assert [j.cfg.threads for j in jobs] == [3, 2]
-    assert [r["threads"] for r in runs] == [3, 2]
-    jobs, _ = _expand([("a", cfg)], tmp_path, 24)
-    assert jobs[0].cfg.threads == 1
 
 
 def test_summary_separates_configs_and_counts_available_metrics():

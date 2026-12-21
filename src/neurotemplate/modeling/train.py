@@ -19,6 +19,8 @@ around them.
 from copy import deepcopy
 from typing import Optional
 
+import torch
+
 from neurotemplate._typing import beartype
 
 from neurotemplate.metrics.run_summary import write_run_summary
@@ -26,7 +28,7 @@ from neurotemplate.common.tracking import tracked_run
 from neurotemplate.hooks import MODELING_SNAPSHOT, load_modeling_hooks, snapshot_hooks
 from neurotemplate.modeling.config import ModelingConfig
 from neurotemplate.modeling.dynamics import block_families, family_lines
-from neurotemplate.modeling.experiment import resolve_device, set_seeds, set_threads
+from neurotemplate.modeling.experiment import resolve_device, set_seeds
 from neurotemplate.modeling.pipeline import (
     TrainedModel, prepare_data, run_summary_metrics, train_and_evaluate,
 )
@@ -52,7 +54,7 @@ def train_model(cfg: ModelingConfig,
     cfg = deepcopy(cfg)
     cfg.validate()
     cfg.device = resolve_device(cfg.device)
-    set_threads(cfg.threads)
+    torch.set_num_threads(1)
     cfg.seed = set_seeds(cfg.seed)
     hooks = load_modeling_hooks(cfg)
 

@@ -158,10 +158,6 @@ class ControlConfig(TimedWindows):
     seed: int = -1
     # cpu, cuda or mps. null: cuda if available, else cpu.
     device: Optional[str] = None
-    # Torch CPU threads for this run; None means one per core. These models are
-    # small enough that one thread was fastest for every family and batch size
-    # measured.
-    threads: Optional[int] = 1
 
     # ── Logging ──────────────────────────────────────────────────
     savedir: str = field(default_factory=default_savedir)
@@ -230,8 +226,6 @@ class ControlConfig(TimedWindows):
         ]:
             check_positive(self, name)
         check_positive(self, "iters")
-        if self.threads is not None:
-            check_positive(self, "threads")
 
         for name in ("lr", "patience", "max_iters"):
             if self.solver[name] <= 0:

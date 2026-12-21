@@ -141,10 +141,6 @@ class ModelingConfig(TimedWindows):
     seed: int = -1
     # cpu, cuda or mps. null: cuda if available, else cpu.
     device: Optional[str] = None
-    # Torch CPU threads for this run; None means one per core. These models are
-    # small enough that one thread was fastest for every family and batch size
-    # measured.
-    threads: Optional[int] = 1
     # Open-loop NSSM only. Keep ordinary stepwise arithmetic by default.
     batch_known_inputs: bool = False
 
@@ -179,8 +175,6 @@ class ModelingConfig(TimedWindows):
         ]:
             check_positive(self, name)
         check_positive(self, "iters")
-        if self.threads is not None:
-            check_positive(self, "threads")
 
         for name in [
             # lr=0 is valid: it mints a checkpoint without any parameter updates.
