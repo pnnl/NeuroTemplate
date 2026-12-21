@@ -64,6 +64,11 @@ Only successful runs with finite values contribute. Incomplete groups show
 the number of completed runs out of the requested total. A null unit means
 the metric has no registered unit.
 
+When migrating old YAML files, remove `ensemble_seeds`, `ensemble_workers`,
+`threads` and `batch_known_inputs`. Pass the full seed list to `--seeds` and
+set the concurrency limit with `--workers`. Previously tracked MLflow models
+still load with the retired fields ignored.
+
 Open-loop `nssm` training automatically evaluates the command and disturbance
 networks across time before predicting outputs, independent of worker count.
 Feedback, predicted-output hinges, upstream-driven blocks, custom networks and
