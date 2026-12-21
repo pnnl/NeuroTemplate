@@ -8,9 +8,9 @@ from neurotemplate.common.tracking import load_mlflow
 from neurotemplate.modeling.compare import compare_runs
 
 
-def publish(ids, test=None, horizon=None, name=None):
+def publish(ids, test=None, horizon=None, name=None, schedule=None):
     mlflow = load_mlflow()
-    rows, profiles, manifest, continuous = compare_runs(ids, test, horizon)
+    rows, profiles, manifest, continuous = compare_runs(ids, test, horizon, schedule)
     for profile in profiles:
         source = mlflow.get_run(profile["run"])
         profile.update(training_s=source.data.metrics.get("train_time"),
@@ -37,10 +37,12 @@ def main():
     parser.add_argument("runs", nargs="+", help="Two or more model run IDs")
     parser.add_argument("--test", nargs="+", help="Reevaluate all runs on these CSVs")
     parser.add_argument("--horizon", help="Common forecast duration, e.g. 24h")
+    parser.add_argument("--starts", type=Path, help="Replay a comparison manifest JSON")
     parser.add_argument("--name", help="Comparison run name")
     args = parser.parse_args()
     try:
-        run = publish(args.runs, args.test, args.horizon, args.name)
+        schedule = json.loads(args.starts.read_text()) if args.starts else None
+        run = publish(args.runs, args.test, args.horizon, args.name, schedule)
     except (ValueError, FileNotFoundError) as exc:
         parser.error(str(exc))
     print(f"MLflow experiment model_comparisons · run {run}")

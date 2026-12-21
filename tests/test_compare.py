@@ -51,3 +51,23 @@ def test_forecast_errors_keep_bad_windows_visible():
     scores, _, _ = statistics(rows, 12)
     assert scores.nonfinite.item() == 1 and scores.rmse.isna().all()
     assert scores.first_hour_rmse.isna().all()
+
+
+def test_manifest_reorders_files_and_refuses_changed_or_incomplete_targets():
+    import pandas as pd
+    from neurotemplate.modeling.compare import manifest_starts
+
+    frame = pd.DataFrame(index=pd.date_range("2026-05-01", periods=8, freq="5min"))
+    mask = [True, False, False]
+    schedule = dict(horizon=3, outputs=["room"], steps_per_hour=12,
+                    files=[dict(id=0, sha256="a"), dict(id=1, sha256="b")],
+                    windows=[dict(file=0, first_target=str(frame.index[4]),
+                                  origin=str(frame.index[3]), event_mask=mask)])
+    args = ([frame, frame], ["room"], 3, 12)
+    requested = manifest_starts(schedule, [("b",), ("a",)], *args)
+    assert requested == {"a": {4: mask}, "b": {}}
+    assert common_windows(8, 3, 3, 3, [], requested["a"])[0] == [4]
+    with pytest.raises(ValueError, match="Cannot honor"):
+        common_windows(6, 3, 3, 3, [], requested["a"])
+    with pytest.raises(ValueError, match="changed"):
+        manifest_starts(schedule, [("b",), ("changed",)], *args)

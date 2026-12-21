@@ -271,3 +271,9 @@ def test_compare_trained_runs_without_original_csv(tmp_path, monkeypatch):
     for name in ["summary.html", "trajectories.html", "forecast_errors.html",
                  "data/forecasts.csv", "data/metrics.csv", "data/windows.csv"]:
         assert (folder / name).is_file()
+    from neurotemplate.modeling.compare import compare_runs
+    manifest["windows"] = manifest["windows"][:1]
+    manifest["windows"][0]["event_mask"] = [True] + [False] * 11
+    rows, _, replay, _ = compare_runs(ids[::-1], schedule=manifest)
+    assert replay["windows"] == manifest["windows"]
+    assert (rows.event == (rows.lead == 1)).all()

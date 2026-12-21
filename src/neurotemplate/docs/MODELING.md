@@ -431,6 +431,13 @@ disturbances apply at interval start. Shift endpoint heat measurements back
 one row within each file before using them as a drive. Recorded future
 inputs make these diagnostic replays.
 
+To repeat a schedule, add `--starts manifest.json` using a prior comparison's
+manifest. It can contain a subset of the windows. The same file contents,
+outputs, cadence and complete eligible targets are required. An optional
+`event_mask` per window is a list of booleans in lead order, carried into
+the `event` column of forecasts.csv for downstream analysis. Null means
+no event labels. The main plots and scores always cover all paired targets.
+
 Open the new run in the MLflow experiment `model_comparisons`. Under
 `comparison/`, start with `summary.html` and select an output. Open
 `trajectories.html` for predictions and residuals or `forecast_errors.html`
