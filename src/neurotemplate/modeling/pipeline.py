@@ -114,7 +114,7 @@ class PreparedData:
     norm_stats: dict
     grad_masks: dict
     synth_cfg: Optional[SynthSpec]
-    head_stack: HeadStack
+    head_stack: Optional[HeadStack]
 
 
 def prepare_data(cfg: ModelingConfig, hooks) -> PreparedData:
@@ -596,63 +596,32 @@ def _build_ensemble_spread(
     )
 
 
-def _run_ensemble_members(
-    cfg: ModelingConfig,
-    *,
-    train_dfs: list[DataFrame],
-    dev_dfs: list[DataFrame],
-    test_dfs: list[DataFrame],
-    nm_mapping: dict[str, list[str]],
-    norm_stats: dict,
-    grad_masks: dict,
-    synth_cfg: Optional[SynthSpec],
-    freq_s: float,
-    head_stack: Optional[HeadStack],
-    block_spec: Optional[dict[str, dict]],
-    plot_run_dir: Path,
-    primary_dyn_sys,
-    primary_test_results: TestResults,
-) -> EnsembleSpread:
-    """Train `cfg.ensemble_seeds - 1` more models (seeds cfg.seed + 1 ..
-    cfg.seed + ensemble_seeds - 1), score each through the same evaluation
-    path as the primary, and return the spread across the whole ensemble
-    (primary included).
+def member_scores(cfg, dyn_sys, results):
+    return (results.metrics, results.physics,
+            _tau_slow_by_channel(describe_dynamics(dyn_sys, cfg)))
 
-    Quiet and unplotted: only the primary model's weights, plots, and MLflow
-    artifacts are kept (see ModelingConfig.ensemble_seeds) — these extra
-    members exist purely to widen the spread this function returns.
-    """
-    quiet_cfg = replace(cfg, plot=False, progress="silent")
 
-    per_seed_metrics = [primary_test_results.metrics]
-    per_seed_physics = [primary_test_results.physics]
-    per_seed_tau_slow = [_tau_slow_by_channel(describe_dynamics(primary_dyn_sys, cfg))]
+def ensemble_spread(scores):
+    metrics, physics, taus = zip(*scores)
+    return _build_ensemble_spread(len(scores), list(metrics), list(physics), list(taus))
 
-    for i in range(1, cfg.ensemble_seeds):
-        if cfg.progress != "silent":
-            print(f"Training ensemble member {i + 1}/{cfg.ensemble_seeds} "
-                  f"(seed={cfg.seed + i})...")
-        # The member's own seed reaches its batch sampler too, not just the global RNG.
-        set_seeds(cfg.seed + i)
-        dyn_sys, _ = fit_dynamics(
-            replace(quiet_cfg, seed=cfg.seed + i),
-            train_dfs=train_dfs, dev_dfs=dev_dfs,
-            nm_mapping=nm_mapping, grad_masks=grad_masks, norm_stats=norm_stats,
-            head_stack=head_stack, block_spec=block_spec, logger=None,
-        )
-        test_results = evaluate_and_plot(
-            cfg=quiet_cfg, dyn_sys=dyn_sys, test_dfs=test_dfs,
-            nm_mapping=nm_mapping, norm_stats=norm_stats,
-            synth_cfg=synth_cfg, freq_s=freq_s,
-            plot_run_dir=plot_run_dir, logger=None, grad_masks=grad_masks,
-        )
-        per_seed_metrics.append(test_results.metrics)
-        per_seed_physics.append(test_results.physics)
-        per_seed_tau_slow.append(_tau_slow_by_channel(describe_dynamics(dyn_sys, cfg)))
 
-    return _build_ensemble_spread(
-        cfg.ensemble_seeds, per_seed_metrics, per_seed_physics, per_seed_tau_slow,
+def fit_member(cfg, index, data):
+    """Only the sampler and initialization use the member seed. Evaluate
+    against the same base configuration as the primary."""
+    quiet = replace(cfg, plot=False, progress="silent")
+    seed = set_seeds(cfg.seed + index)
+    dyn_sys, _ = fit_dynamics(
+        replace(quiet, seed=seed), train_dfs=data.train_dfs, dev_dfs=data.dev_dfs,
+        nm_mapping=data.nm_mapping, grad_masks=data.grad_masks, norm_stats=data.norm_stats,
+        head_stack=data.head_stack, block_spec=data.block_spec, logger=None,
     )
+    results = evaluate_and_plot(
+        cfg=quiet, dyn_sys=dyn_sys, test_dfs=data.test_dfs, nm_mapping=data.nm_mapping,
+        norm_stats=data.norm_stats, synth_cfg=data.synth_cfg, freq_s=data.freq_s,
+        plot_run_dir=Path(cfg.savedir) / "plots", logger=None, grad_masks=data.grad_masks,
+    )
+    return member_scores(cfg, dyn_sys, results)
 
 
 # ── Single full training run ──────────────────────────────────────
@@ -671,6 +640,8 @@ def train_and_evaluate(
     synth_cfg: Optional[SynthSpec],
     freq_s: float,
     logger,
+    deferred_report=None,
+    member_futures=None,
     head_stack: Optional[HeadStack] = None,
     block_spec: Optional[dict[str, dict]] = None,
 ) -> TrainedModel:
@@ -678,7 +649,7 @@ def train_and_evaluate(
     Train one model, evaluate it, plot, and write the reportcard.
 
     When `cfg.ensemble_seeds > 1`, this also trains that many more models at
-    cfg.seed + 1 .. cfg.seed + ensemble_seeds - 1 (see `_run_ensemble_members`)
+    cfg.seed + 1 .. cfg.seed + ensemble_seeds - 1 (see `fit_member`)
     and reports the spread across all of them. The primary run (this one, at
     cfg.seed + 0) stays the one whose weights are logged, whose plots are
     written, and whose reportcard is rendered — the ensemble adds error bars
@@ -735,15 +706,19 @@ def train_and_evaluate(
     log_test_results(logger, test_results, nm_mapping)
 
     ensemble = None
-    if cfg.ensemble_seeds > 1:
-        ensemble = _run_ensemble_members(
-            cfg,
-            train_dfs=train_dfs, dev_dfs=dev_dfs, test_dfs=test_dfs,
-            nm_mapping=nm_mapping, norm_stats=norm_stats, grad_masks=grad_masks,
-            synth_cfg=synth_cfg, freq_s=freq_s, head_stack=head_stack,
-            block_spec=block_spec, plot_run_dir=plot_run_dir,
-            primary_dyn_sys=dyn_sys, primary_test_results=test_results,
-        )
+    if cfg.ensemble_seeds > 1 and deferred_report is None:
+        scores = [member_scores(cfg, dyn_sys, test_results)]
+        if member_futures is not None:
+            scores.extend(f.result() for f in member_futures)
+        else:
+            data = PreparedData(train_dfs, dev_dfs, test_dfs, freq_s, nm_mapping,
+                                block_spec, norm_stats, grad_masks, synth_cfg, head_stack)
+            for i in range(1, cfg.ensemble_seeds):
+                if cfg.progress != "silent":
+                    print(f"Training ensemble member {i + 1}/{cfg.ensemble_seeds} "
+                          f"(seed={cfg.seed + i})...")
+                scores.append(fit_member(cfg, i, data))
+        ensemble = ensemble_spread(scores)
 
     logger.log_dict(describe_dynamics(dyn_sys, cfg), name=f"{RESULTS_DIR}/architecture.json")
 
@@ -761,7 +736,12 @@ def train_and_evaluate(
         },
         ensemble=ensemble,
     )
-    write_reportcard(md, Path(cfg.savedir), logger=logger)
+    if deferred_report is None:
+        write_reportcard(md, Path(cfg.savedir), logger=logger)
+    else:
+        # Batch workers return immediately. Only the dispatcher has all the
+        # scores needed to finish this report.
+        deferred_report.update(report=md, scores=member_scores(cfg, dyn_sys, test_results))
 
     return TrainedModel(
         run_id=logger.run.info.run_id,

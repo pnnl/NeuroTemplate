@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import json
 import multiprocessing as mp
 from multiprocessing.connection import wait
@@ -26,6 +26,7 @@ class Job:
     path: str
     cfg: ModelingConfig | ControlConfig
     directory: Path
+    index: int
 
 
 def _train(job, on_start):
@@ -33,11 +34,15 @@ def _train(job, on_start):
     from neurotemplate.metrics.run_summary import RUN_SUMMARY_NAME
 
     cfg = job.cfg
+    deferred = {}
     if isinstance(cfg, ModelingConfig):
         from neurotemplate.common.data_file import check_roles
-        from neurotemplate.modeling.train import train_model
+        from neurotemplate.modeling.train import train_member, train_model
+        if job.index:
+            return dict(scores=train_member(cfg, job.index))
         check_roles(cfg.data_file)
-        result = train_model(cfg, job.path, on_start=on_start)
+        result = train_model(cfg, job.path, on_start=on_start,
+                             deferred_report=deferred if cfg.ensemble_seeds > 1 else None)
         units = {"test_rmse": "normalized", "worst_channel_skill": "dimensionless"}
     else:
         from neurotemplate.control.train import train_control
@@ -46,7 +51,7 @@ def _train(job, on_start):
 
     mlflow = load_mlflow()
     metrics = mlflow.artifacts.load_dict(f"runs:/{result.run_id}/{RUN_SUMMARY_NAME}")["metrics"]
-    return dict(metrics=metrics,
+    return dict(**deferred, metrics=metrics,
                 units={name: units[name] for name in metrics})
 
 
@@ -54,6 +59,7 @@ def _worker(pipe):
     # Only the dispatcher handles Ctrl-C, including marking unfinished jobs.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     os.environ.pop("MLFLOW_RUN_ID", None)
+
     def opened(info):
         pipe.send(dict(run_id=info.run_id, artifacts=info.artifact_uri))
 
@@ -65,13 +71,13 @@ def _worker(pipe):
             except (Exception, SystemExit) as exc:
                 traceback.print_exc()
                 outcome = dict(status="failed", error=f"{type(exc).__name__}: {exc}")
-            pipe.send(outcome)
+            pipe.send(dict(pid=os.getpid(), **outcome))
 
 
 def _dispatch(jobs, rows, workers, publish):
     """One pipe per process so an abrupt exit loses only its current job."""
     ctx = mp.get_context("spawn")
-    pending = iter(zip(jobs, rows))
+    pending = ((job, row) for job, row in zip(jobs, rows) if row["status"] == "pending")
     active = {}
     try:
         while True:
@@ -97,7 +103,8 @@ def _dispatch(jobs, rows, workers, publish):
                 except (EOFError, ConnectionError):
                     proc.join()
                     row.update(status="failed", error=f"Worker exited with code {proc.exitcode}")
-                row["elapsed_s"] = time.monotonic() - row.pop("started")
+                row["ended"] = time.monotonic()
+                row["elapsed_s"] = row["ended"] - row["started"]
                 publish()
                 pair = next(pending, None) if proc.is_alive() else None
                 if pair:
@@ -121,32 +128,95 @@ def _launch(pipe, job, row):
     pipe.send(job)
 
 
-def run_batch(configs, workers, root):
-    if workers < 1:
-        raise ValueError("--workers must be positive")
-    jobs, rows = [], []
+def _expand(configs, root):
+    jobs, runs, seen = [], [], set()
     for path, cfg in configs:
         if cfg.device is not None and str(cfg.device) != "cpu":
             raise ValueError("Batch training requires device=cpu")
         seed = secrets.randbelow(2**31) if cfg.seed == -1 else cfg.seed
-        directory = root / str(len(jobs))
-        cfg = replace(cfg, seed=seed, device="cpu", savedir=str(directory / "scratch"))
+        cfg = replace(cfg, seed=seed, device="cpu")
         cfg.validate()
-        jobs.append(Job(str(path), cfg, directory))
-        rows.append(dict(config=str(path), seed=seed, threads=cfg.threads or os.cpu_count(),
+        count = getattr(cfg, "ensemble_seeds", 1)
+        if not 0 <= seed <= 2**32 - count:
+            raise ValueError("Member seeds must fit in the NumPy seed range")
+        members = []
+        print(f"{path} seeds={list(range(seed, seed + count))}")
+        for index in range(count):
+            key = Path(path).resolve(), seed + index
+            if key in seen:
+                print(f"Warning: overlapping seed {key[1]} in {path}")
+            seen.add(key)
+            directory = root / str(len(jobs))
+            jobs.append(Job(str(path), replace(cfg, savedir=str(directory / "scratch")),
+                            directory, index))
+            members.append(dict(seed=seed + index, log=str(directory / "train.log"),
+                                status="pending"))
+        runs.append(dict(config=str(path), seed=seed, threads=cfg.threads or os.cpu_count(),
                          plant=getattr(cfg, "sysid_run_id", None), status="pending",
-                         log=str(directory / "train.log")))
-        print(f"{path} seed={seed}")
+                         members=members))
+    return jobs, runs
+
+
+def _collect(run, location):
+    """Members stay in launch order, even when the primary finishes last."""
+    if run["status"] in ("complete", "failed", "incomplete"):
+        return
+    members = run["members"]
+    primary = members[0]
+    for key in ("run_id", "artifacts", "metrics", "units"):
+        if key in primary:
+            run[key] = primary[key]
+    statuses = {m["status"] for m in members}
+    if statuses & {"pending", "running"}:
+        run["status"] = "pending" if statuses == {"pending"} else "running"
+        return
+    run["elapsed_s"] = max(m["ended"] for m in members) - min(m["started"] for m in members)
+    errors = [f"seed {m['seed']}: {m['error']}" for m in members if "error" in m]
+    if errors:
+        run.update(status="incomplete" if "incomplete" in statuses else "failed",
+                   error=", ".join(errors))
+        return
+    if len(members) > 1:
+        from neurotemplate.metrics.model_card import ensemble_section
+        from neurotemplate.modeling.pipeline import ensemble_spread
+        from neurotemplate.common.tracking import load_mlflow
+        try:
+            spread = ensemble_spread([m["scores"] for m in members])
+            client = load_mlflow().MlflowClient(tracking_uri=location)
+            report = primary["report"] + "\n" + ensemble_section(spread)
+            client.log_text(run["run_id"], report, "reportcard.md")
+            client.set_terminated(run["run_id"], "FINISHED")
+            run["spread"] = asdict(spread)
+        except Exception as exc:
+            run.update(status="failed", error=f"Finalizing report: {exc}")
+            return
+    run["status"] = "complete"
+
+
+def run_batch(configs, workers, root):
+    if workers < 1:
+        raise ValueError("--workers must be positive")
+    configs = list(configs)
+    jobs, runs = _expand(configs, root)
+    members = [member for run in runs for member in run["members"]]
     print(f"{len(jobs)} fits, up to {workers} workers. Summary: {root / 'summary.json'}",
           flush=True)
+    if root.exists():
+        raise ValueError(f"Batch output already exists: {root}")
     root.mkdir(parents=True, exist_ok=False)
     for job in jobs:
         job.directory.mkdir()
 
     def publish():
+        for run, (_, cfg) in zip(runs, configs):
+            _collect(run, cfg.location)
         tmp = root / "summary.tmp"
-        tmp.write_text(json.dumps(dict(workers=workers, runs=rows), indent=2))
+        public = [dict(run, members=[{k: v for k, v in m.items()
+                                     if k not in ("scores", "report", "started", "ended")}
+                                    for m in run["members"]]) for run in runs]
+        tmp.write_text(json.dumps(dict(workers=workers, runs=public), indent=2))
         tmp.replace(root / "summary.json")
+        return public
 
     publish()
     try:
@@ -154,22 +224,30 @@ def run_batch(configs, workers, root):
         from neurotemplate.common.tracking import load_mlflow
         mlflow = load_mlflow()
         for location, exp in dict.fromkeys((j.cfg.location, j.cfg.exp) for j in jobs):
-            client = mlflow.MlflowClient(tracking_uri=location)
-            if client.get_experiment_by_name(exp) is None:
-                client.create_experiment(exp)
-        _dispatch(jobs, rows, workers, publish)
+            try:
+                client = mlflow.MlflowClient(tracking_uri=location)
+                if client.get_experiment_by_name(exp) is None:
+                    client.create_experiment(exp)
+            except Exception as exc:
+                for job, member in zip(jobs, members):
+                    if (job.cfg.location, job.cfg.exp) == (location, exp):
+                        now = time.monotonic()
+                        member.update(status="failed", error=f"Tracking setup: {exc}",
+                                      started=now, ended=now, elapsed_s=0)
+        _dispatch(jobs, members, workers, publish)
     finally:
-        for job, row in zip(jobs, rows):
-            if row["status"] in ("pending", "running"):
-                row.update(status="incomplete", error="Batch stopped before completion")
-                if "started" in row:
-                    row["elapsed_s"] = time.monotonic() - row.pop("started")
-        publish()
-        for job, row in zip(jobs, rows):
-            if row["status"] != "complete" and "run_id" in row:
-                client = mlflow.MlflowClient(tracking_uri=job.cfg.location)
-                client.set_terminated(row["run_id"], "FAILED")
-    return rows
+        for member in members:
+            if member["status"] in ("pending", "running"):
+                now = time.monotonic()
+                member.setdefault("started", now)
+                member.update(status="incomplete", error="Batch stopped before completion",
+                              ended=now, elapsed_s=now - member["started"])
+        result = publish()
+        for run, (_, cfg) in zip(runs, configs):
+            if run["status"] != "complete" and "run_id" in run:
+                client = mlflow.MlflowClient(tracking_uri=cfg.location)
+                client.set_terminated(run["run_id"], "FAILED")
+    return result
 
 
 def _main(cls, config_dir):

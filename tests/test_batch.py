@@ -50,3 +50,117 @@ def test_model_and_control_batch(tmp_path, monkeypatch):
 def test_batch_rejects_gpu(tmp_path):
     with pytest.raises(ValueError, match="cpu"):
         run_batch([("model", ModelingConfig(device="cuda"))], 2, tmp_path / "out")
+
+
+def test_shared_pool_matches_serial_ensemble(tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from neurotemplate.modeling.train import train_model
+
+    monkeypatch.chdir(tmp_path)
+    model, _ = configs(tmp_path)
+    cfg = replace(model, ensemble_seeds=3, seed=-1, ensemble_workers=3)
+    runs = run_batch([("first", cfg), ("second", replace(cfg, seed=2))], 2, tmp_path / "pool")
+    assert all(r["status"] == "complete" for r in runs), runs
+    assert len({m["pid"] for r in runs for m in r["members"]}) == 2
+    seed = runs[0]["seed"]
+    assert [m["seed"] for m in runs[0]["members"]] == list(range(seed, seed + 3))
+    serial = train_model(replace(cfg, seed=seed, ensemble_workers=1))
+    assert runs[0]["spread"] == asdict(serial.ensemble)
+    assert runs[0]["metrics"]["test_rmse"] == serial.test_results.normalized_rmse
+    parallel = train_model(replace(cfg, seed=seed, ensemble_workers=2))
+    assert parallel.ensemble == serial.ensemble
+    assert parallel.test_results.metrics == serial.test_results.metrics
+    report = Path(runs[0]["artifacts"].removeprefix("file://")) / "reportcard.md"
+    assert "Across **3** seeds" in report.read_text()
+
+
+def test_member_failure_one_worker_preserves_independent_success(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cfg, _ = configs(tmp_path)
+    hook = tmp_path / "fault.py"
+    hook.write_text("""
+def block_mapping(mapping, cfg):
+    if not cfg.savedir.endswith("scratch"):
+        raise ValueError("member failed")
+""")
+    broken = replace(cfg, seed=42, ensemble_seeds=2, user_hooks_path=str(hook))
+    failed, good = run_batch([("broken", broken), ("good", cfg)], 1, tmp_path / "out")
+    assert failed["status"] == "failed" and "seed 43: ValueError: member failed" in failed["error"]
+    assert "spread" not in failed
+    assert not (Path(failed["artifacts"].removeprefix("file://")) / "reportcard.md").exists()
+    assert good["status"] == "complete"
+
+
+def test_interruption_joins_workers_and_preserves_completed_jobs(tmp_path, monkeypatch):
+    import multiprocessing
+    from neurotemplate import batch
+
+    monkeypatch.chdir(tmp_path)
+    cfg, _ = configs(tmp_path)
+    launch = batch._launch
+
+    def interrupt(pipe, job, row):
+        launch(pipe, job, row)
+        if job.path == "second":
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(batch, "_launch", interrupt)
+    children = set(multiprocessing.active_children())
+    with pytest.raises(KeyboardInterrupt):
+        run_batch([("first", cfg), ("second", cfg)], 1, tmp_path / "out")
+    runs = json.loads(Path("out/summary.json").read_text())["runs"]
+    assert [r["status"] for r in runs] == ["complete", "incomplete"]
+    assert set(multiprocessing.active_children()) <= children
+
+
+def test_expansion_and_overlap(tmp_path, capsys):
+    from neurotemplate.batch import _expand
+    cfg = ModelingConfig(ensemble_seeds=8, seed=10)
+    jobs, _ = _expand([("a", cfg), ("a", replace(cfg, seed=17))], tmp_path)
+    assert len(jobs) == 16
+    assert "overlapping seed 17" in capsys.readouterr().out
+
+
+def test_cli_seed_replay_records_identical_draws_and_evaluation(tmp_path, monkeypatch):
+    import yaml
+    from neurotemplate.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    cfg, _ = configs(tmp_path)
+    hook = tmp_path / "record.py"
+    hook.write_text("""
+from neurotemplate.common.sampler import WindowSampler
+from neurotemplate.modeling import pipeline
+
+draw = WindowSampler.draw_starts
+windows = pipeline.get_sw_dict_multi
+
+def record_draw(self):
+    result = draw(self)
+    print("draw", result.tolist())
+    return result
+
+def record_windows(*args, **kwargs):
+    data = windows(*args, **kwargs)
+    print("origins", data["source_idx"].tolist(), data["t"][:, 0].tolist())
+    return data
+
+WindowSampler.draw_starts = record_draw
+pipeline.get_sw_dict_multi = record_windows
+""")
+    cfg.user_hooks_path = str(hook)
+    Path("fixture.yaml").write_text(yaml.safe_dump(cfg.asdict()))
+
+    def launch(workers):
+        out = Path(str(workers))
+        main(["model", "batch", "--configs", "fixture.yaml", "--seeds", "5",
+              "--set", "ensemble_seeds=2", "--workers", str(workers), "--output", str(out)])
+        row = json.loads((out / "summary.json").read_text())["runs"][0]
+        records = [[line for line in Path(m["log"]).read_text().splitlines()
+                    if line.startswith(("draw ", "origins "))] for m in row["members"]]
+        assert records[0] and records[0] != records[1]
+        assert [s for s in records[0] if s.startswith("origins ")] == [
+            s for s in records[1] if s.startswith("origins ")]
+        return records, row["metrics"], row["spread"]
+
+    assert launch(1) == launch(2)

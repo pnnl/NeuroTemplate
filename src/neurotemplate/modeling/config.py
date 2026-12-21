@@ -152,6 +152,8 @@ class ModelingConfig(TimedWindows):
     # logged, plotted, and rendered on the reportcard — the ensemble adds
     # error bars around that one artifact, it does not change what you get.
     ensemble_seeds: int = 1
+    # Standalone training only. A batch uses its single --workers budget.
+    ensemble_workers: int = 1
 
     # ---- LOGGING -------------------------------------------------------------
     savedir: str = field(default_factory=default_savedir)
@@ -179,7 +181,7 @@ class ModelingConfig(TimedWindows):
     def validate(self) -> None:
         for name in [
             "batch_size", "log2_hidden_size", "num_layers",
-            "ensemble_seeds",
+            "ensemble_seeds", "ensemble_workers",
         ]:
             check_positive(self, name)
         check_positive(self, "iters")

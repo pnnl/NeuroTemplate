@@ -128,7 +128,7 @@ def _widest(spreads: dict[str, SeedSpread]) -> list[tuple[str, SeedSpread]]:
     return sorted(spreads.items(), key=lambda kv: -width(kv[1]))[:MAX_ROWS]
 
 
-def _ensemble_section(ensemble: Optional[EnsembleSpread]) -> Optional[str]:
+def ensemble_section(ensemble: Optional[EnsembleSpread]) -> Optional[str]:
     """Min/median/max across the seed ensemble; None without one."""
     if ensemble is None:
         return None
@@ -611,7 +611,7 @@ def render_reportcard(
         _whiteness_section(white),
         None if physics is None else _physics_section(physics, cfg.synth_hours, physics_steps),
         _rollout_section(flagged, cfg.test_horizon),
-        _ensemble_section(ensemble),
+        ensemble_section(ensemble),
     ]
     parts += [p for p in optional if p is not None]
     parts.append(_hyperparameters_line(cfg))
