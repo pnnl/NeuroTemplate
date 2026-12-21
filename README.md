@@ -35,37 +35,25 @@ thermostat, several zones, a first controller, an export, physics checks, a
 controller that pays for energy. The references are `nt docs`, the same text as
 [src/neurotemplate/docs/](src/neurotemplate/docs/).
 
-## CPU batches and ensembles
+## CPU batches
 
-From an initialized project, supply config names or paths and explicit base seeds.
-Each control config needs its own learned plant ID (`sysid_run_id`).
+Use config names or paths and comma-separated seeds. Each controller config
+must specify its learned plant (`sysid_run_id`).
 
 ```sh
 nt model batch --configs lssm nssm rc --seeds 0,1,2 --workers 4 --output comparison
 nt control batch --configs comfort economic --seeds 0,1,2 --workers 4
-nt model train --config example --set ensemble_seeds=8 --set ensemble_workers=4
 ```
 
-The last command fits eight members, up to four at once. A batch uses a single
-`--workers` limit across all configs, seeds and members, overriding individual
-`ensemble_workers` budgets. Both limits default to one. Parallel jobs require
-CPU. Each process uses one Torch thread by default (`--set threads=2` changes
-it). With `threads: null`, a batch divides the CPU count by the worker limit,
-rounded down to at least one thread per process. A standalone parallel ensemble
-uses the smaller of the worker limit and the member count as the divisor.
-Use a Python main guard when launching processes from scripts.
-
-The batch prints the expanded seeds before launch. Each base seed owns one
-tracking run, checkpoint and report. Additional members use consecutive seeds
-and contribute to the spread in seed order. Use `-1` for a random base seed.
-Overlapping seeds for the same config produce a warning.
+Each combination of config and seed gets an independent MLflow run, checkpoint,
+reportcard and log. The first command runs nine fits, up to four at once.
+The worker limit defaults to one. Use `-1` for a random seed. Duplicate seeds
+within a config are rejected. Use a Python main guard in scripts.
 
 The output directory must be new and defaults to `batch-<random id>`.
-It holds one log per fit and an updated `summary.json` with run IDs, seeds,
-timings, metrics, units and failures. A null unit means it was unspecified. A failed member fails its ensemble.
-Other jobs continue and the batch exits unsuccessfully. Ctrl-C stops the pool
-and records unfinished jobs. Startup and tracking costs can outweigh parallel
-speedups for short fits. Measure with `benchmarks/cpu_batch.py`.
+The batch updates `summary.json` as runs finish. A failed run leaves unrelated
+jobs running and causes a nonzero exit. Ctrl-C stops the pool and records
+unfinished jobs.
 
 For open-loop `nssm` training, `--set batch_known_inputs=true` computes the
 command and disturbance networks across time before predicting outputs.

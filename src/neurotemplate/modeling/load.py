@@ -55,15 +55,16 @@ def config_from_run_params(run_id: str, cls: type = ModelingConfig):
     """This run's params as a `cls` config.
 
     `cls` is ModelingConfig for a sys-id run and ControlConfig for a control
-    run; both are logged the same way, as the config's fields. Strict: a run
-    trained by a version whose fields this one has dropped fails here, naming
-    them, rather than reloading without settings it was trained with.
+    run. Ignore obsolete scheduling options in historical runs only.
+    Unknown model or policy settings still fail closed.
     """
     params = _load_run_params(run_id)
     wants_control = any(f.name == "sysid_run_id" for f in fields(cls))
     if wants_control != ("sysid_run_id" in params):
         kinds = ("control", "model") if wants_control else ("model", "control")
         raise ConfigError(f"Run {run_id} is a {kinds[1]} run; this takes a {kinds[0]} run.")
+    for key in ("ensemble_seeds", "ensemble_workers"):
+        params.pop(key, None)
     stale = sorted(set(params) - {f.name for f in fields(cls)})
     if stale:
         raise ConfigError(

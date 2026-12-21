@@ -10,8 +10,7 @@ import tempfile
 import time
 
 import torch
-from test_ensemble import NM_MAPPING, _synthetic_df
-from model_fixtures import trainable_cfg
+from model_fixtures import NM_MAPPING, synthetic_df, trainable_cfg
 from neurotemplate.common.data_utils import compute_norm_stats
 from neurotemplate.modeling.experiment import fit_dynamics, set_seeds
 
@@ -30,7 +29,7 @@ def measure(label, fn):
 
 def main(root):
     torch.set_num_threads(1)
-    df = _synthetic_df(400)
+    df = synthetic_df(400)
     cfg = trainable_cfg(root, NM_MAPPING, model="nssm", predicts="value", horizon="1h",
                         batch_size=32, log2_hidden_size=5, num_layers=2, iters=10)
     cfg.batch_known_inputs = "--batch" in sys.argv

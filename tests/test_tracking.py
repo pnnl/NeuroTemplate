@@ -83,3 +83,18 @@ def test_a_finished_run_carries_its_state_dict_and_no_pickled_model(
     assert logged == [CHECKPOINT]
     path = mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path=CHECKPOINT)
     problem.load_state_dict(torch.load(path))
+
+
+def test_retired_execution_fields_only_ignored_when_loading_saved_runs(monkeypatch):
+    from neurotemplate.common.config import ConfigError, dict_to_dataclass
+    from neurotemplate.modeling import load
+    from neurotemplate.modeling.config import ModelingConfig
+
+    old = {"seed": 17, "ensemble_seeds": 4, "ensemble_workers": 2}
+    monkeypatch.setattr(load, "_load_run_params", lambda run_id: old.copy())
+    assert load.config_from_run_params("old").seed == 17
+    with pytest.raises(ConfigError, match="Unknown config key"):
+        dict_to_dataclass(old, ModelingConfig)
+    old["unknown_model_setting"] = 1
+    with pytest.raises(ConfigError, match="unknown_model_setting"):
+        load.config_from_run_params("old")

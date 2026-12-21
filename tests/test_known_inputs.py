@@ -12,8 +12,7 @@ from neurotemplate.modeling.contract import contract_model
 from neurotemplate.modeling.dynamics import get_dynamics
 from neurotemplate.modeling.experiment import fit_dynamics, set_seeds
 from neurotemplate.modeling.known_inputs import prepare_steps
-from model_fixtures import model_cfg, trainable_cfg, unit_stats
-from test_ensemble import NM_MAPPING, _synthetic_df
+from model_fixtures import NM_MAPPING, synthetic_df, model_cfg, trainable_cfg, unit_stats
 
 
 @pytest.fixture(scope="module")
@@ -22,7 +21,7 @@ def trained(tmp_path_factory):
                         predicts="value", horizon="1h", batch_size=32, iters=10,
                         num_layers=2, log2_hidden_size=5, batch_known_inputs=True)
     set_seeds(cfg.seed)
-    df = _synthetic_df(400)
+    df = synthetic_df(400)
     stats = compute_norm_stats(df, norm_type=cfg.norm_type)
     system, _ = fit_dynamics(cfg, [df], [df], NM_MAPPING, {}, stats)
     return cfg, system, stats
@@ -46,7 +45,7 @@ def _update(system, data, batched):
 def test_trained_trajectories_gradients_and_update(trained, hours):
     cfg, system, _ = trained
     n = hours * 12
-    frame = _synthetic_df(n + cfg.history_steps + 8)
+    frame = synthetic_df(n + cfg.history_steps + 8)
     data = {key: torch.tensor(frame[names].values, dtype=torch.float32)
             .unfold(0, n + cfg.history_steps - 1, 1).transpose(1, 2)
             for key, names in NM_MAPPING.items() if key in ("Y", "U", "D")}
@@ -63,7 +62,7 @@ def test_trained_trajectories_gradients_and_update(trained, hours):
 
 def test_export_trained_nssm(trained, tmp_path):
     cfg, system, stats = trained
-    frame = _synthetic_df(80)
+    frame = synthetic_df(80)
     frame.index = pd.date_range("2025-01-01", periods=len(frame), freq="5min")
     result = export_model(dyn_sys=system, cfg=cfg, nm_mapping=NM_MAPPING, norm_stats=stats,
                           frame=frame, timestep_seconds=300, run_id="test", out_dir=tmp_path / "pkg",

@@ -27,7 +27,7 @@ Column roles, in `data.yaml`. That is all a run needs: the default black box run
 every setting. Each run prints what you set apart from the defaults it used.
 
 ```bash
-nt model train --set iters=6000 --set ensemble_seeds=3   # one-off overrides
+nt model batch --configs modeling --seeds 0,1,2 --set iters=6000   # one-off overrides
 nt model train --config debug                            # 4 steps, to the end
 ```
 

@@ -90,7 +90,7 @@ from a trained model.
 Good to know:
 
 - **Compare two models on several seeds.** Training starts from random
-  numbers, so one run is one draw. `ensemble_seeds: 3` in the config trains
-  three and reports their spread, before you call one change better.
+  numbers, so one run is one draw. Use
+  `nt model batch --configs modeling --seeds 0,1,2` to compare three draws.
 - `nt docs synth_cfg`, `nt docs grad_path` and `nt docs output_heads` have
   every option.

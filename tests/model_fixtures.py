@@ -1,5 +1,7 @@
 """ModelingConfig builders shared by the tests."""
 
+import numpy as np
+import pandas as pd
 import torch
 
 from neurotemplate.modeling.config import ModelingConfig
@@ -51,3 +53,16 @@ def unit_stats(nm_mapping: dict[str, list[str]]) -> dict[str, dict]:
     return {c: {"norm_type": "none", "shift": 0.0, "stretch": 1.0, "min": -1.0,
                 "max": 1.0, "mean": 0.0, "stddev": 1.0, "median": 0.0, "unit": None}
             for key in ("Y", "U", "D") for c in nm_mapping[key]}
+
+
+NM_MAPPING = {"Y": ["y0"], "U": ["u0"], "D": ["d0"], "t": ["sec_elapsed"]}
+
+
+def synthetic_df(n: int = 80) -> pd.DataFrame:
+    rng = np.random.default_rng(0)
+    return pd.DataFrame({
+        "y0": rng.normal(20.0, 2.0, n),
+        "u0": rng.uniform(0.0, 1.0, n),
+        "d0": rng.normal(15.0, 5.0, n),
+        "sec_elapsed": np.arange(n) * 300.0,
+    })

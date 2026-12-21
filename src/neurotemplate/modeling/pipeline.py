@@ -15,12 +15,6 @@ non-trivial steps):
 and passed to the evaluation path. None means "physics checks disabled for
 this run" — the single fact, not a re-check at every callsite. Training never
 sees it: the scenarios are assertions on the trained surrogate, not a loss.
-
-`train_and_evaluate` also owns the seed-ensemble loop (`cfg.ensemble_seeds`):
-every number this module produces is otherwise a single seed's draw, and this
-is the one place that both trains a final model and produces the reportcard,
-so it is the DRY home for turning several draws into a reported spread. See
-ModelingConfig.ensemble_seeds and model_card.EnsembleSpread.
 """
 
 import math
@@ -63,12 +57,7 @@ from neurotemplate.metrics.card import RESULTS_DIR, write_reportcard as _write_r
 from neurotemplate.modeling.contract import contract_model
 from neurotemplate.modeling.dynamics import describe_dynamics, fill_spinup
 from neurotemplate.modeling.plotting import plot_predictions, plot_synthetic
-from neurotemplate.metrics.model_card import (
-    EnsembleSpread,
-    hyperparameters_line,
-    render_reportcard as _render_reportcard,
-    spread_stats,
-)
+from neurotemplate.metrics.model_card import render_reportcard as _render_reportcard
 from neurotemplate.metrics.whiteness import Whiteness, whiteness, whiteness_to_dict
 from neurotemplate.metrics.physics import (
     ReadoutSummary,
@@ -201,8 +190,6 @@ class TrainedModel:
     best_dev_loss: Optional[float]     # None at lr: 0, which trains nothing
     train_time_s: Optional[float]
     test_results: TestResults
-    # None unless cfg.ensemble_seeds > 1.
-    ensemble: Optional[EnsembleSpread]
 
 
 # ── Test eval + plotting (one operation) ────────────────────────
@@ -425,8 +412,6 @@ def render_reportcard(
     best_dev_loss: Optional[float] = None,
     train_time_s: Optional[float] = None,
     split_sizes: Optional[dict[str, dict[str, int]]] = None,
-    ensemble: Optional[EnsembleSpread] = None,
-    body_only: bool = False,
 ) -> str:
     """
     Render the markdown reportcard for one run.
@@ -435,9 +420,6 @@ def render_reportcard(
     section. `test_dfs` feeds the bounded-channel coverage check, against
     `head_stack`'s bounds; both are in physical units. Multi-file splits are
     concatenated for the coverage check only.
-
-    `ensemble` is the optional cfg.ensemble_seeds > 1 spread (see
-    train_and_evaluate); None renders no extra section.
     """
     arch = describe_dynamics(dyn_sys, cfg)
     test_df_for_coverage = None if test_dfs is None else pool_dfs(test_dfs)
@@ -450,7 +432,6 @@ def render_reportcard(
         physics_steps=test_results.physics_steps,
         whiteness=test_results.whiteness,
         persistence=test_results.persistence,
-        ensemble=ensemble,
         nm_mapping=nm_mapping,
         head_stack=head_stack,
         norm_stats=norm_stats,
@@ -459,7 +440,7 @@ def render_reportcard(
         best_dev_loss=best_dev_loss,
         train_time_s=train_time_s,
         test_time_s=test_results.test_time_s,
-        split_sizes=split_sizes, body_only=body_only,
+        split_sizes=split_sizes,
     )
 
 
@@ -542,90 +523,6 @@ def run_summary_metrics(test_results: TestResults) -> dict[str, float]:
     }
 
 
-# ── Seed ensemble ─────────────────────────────────────────────────
-#
-# `cfg.ensemble_seeds > 1` reruns train + evaluate at cfg.seed + 1 ..
-# cfg.seed + ensemble_seeds - 1 (the primary, seed + 0, is trained by
-# train_and_evaluate itself) and reduces the per-seed results to an
-# EnsembleSpread. No block, family, or hook ever sees a seed — this loop
-# is the only place one is threaded: member i reseeds the global RNG and
-# trains on a config copy at seed + i, which seeds its batch sampler.
-
-
-def _tau_slow_by_channel(arch: dict) -> dict[str, float]:
-    """Flatten describe_dynamics's nested block info to {zone: slowest time
-    constant}.
-
-    Only rc_network blocks carry time constants, so every other family is simply
-    absent from the result.
-    """
-    return {info["zone"]: max(info["network_time_constants_h"])
-            for info in arch["blocks"].values() if "network_time_constants_h" in info}
-
-
-def _build_ensemble_spread(
-    n_seeds: int,
-    per_seed_metrics: list[list[ChannelMetrics]],
-    per_seed_physics: list[Optional[list[ScenarioResult]]],
-    per_seed_tau_slow: list[dict[str, float]],
-) -> EnsembleSpread:
-    """Group each metric's per-seed values under its channel/key and reduce
-    with `spread_stats`. Every list argument has one entry per seed, in the
-    same order (primary first)."""
-    rmse: dict[str, list[float]] = {}
-    for metrics in per_seed_metrics:
-        for m in metrics:
-            rmse.setdefault(m.name, []).append(m.rmse)
-
-    physics: dict[str, list[float]] = {}
-    physics_passed: dict[str, int] = {}
-    for results in per_seed_physics:
-        for r in (results or []):
-            physics.setdefault(r.key, []).append(r.value)
-            physics_passed[r.key] = physics_passed.get(r.key, 0) + int(r.passed)
-
-    tau_slow: dict[str, list[float]] = {}
-    for taus in per_seed_tau_slow:
-        for channel, value in taus.items():
-            tau_slow.setdefault(channel, []).append(value)
-
-    return EnsembleSpread(
-        n_seeds=n_seeds,
-        rmse={k: spread_stats(v) for k, v in rmse.items()},
-        physics={k: spread_stats(v) for k, v in physics.items()},
-        tau_slow={k: spread_stats(v) for k, v in tau_slow.items()},
-        physics_passed=physics_passed,
-    )
-
-
-def member_scores(cfg, dyn_sys, results):
-    return (results.metrics, results.physics,
-            _tau_slow_by_channel(describe_dynamics(dyn_sys, cfg)))
-
-
-def ensemble_spread(scores):
-    metrics, physics, taus = zip(*scores)
-    return _build_ensemble_spread(len(scores), list(metrics), list(physics), list(taus))
-
-
-def fit_member(cfg, index, data):
-    """Only the sampler and initialization use the member seed. Evaluate
-    against the same base configuration as the primary."""
-    quiet = replace(cfg, plot=False, progress="silent")
-    seed = set_seeds(cfg.seed + index)
-    dyn_sys, _ = fit_dynamics(
-        replace(quiet, seed=seed), train_dfs=data.train_dfs, dev_dfs=data.dev_dfs,
-        nm_mapping=data.nm_mapping, grad_masks=data.grad_masks, norm_stats=data.norm_stats,
-        head_stack=data.head_stack, block_spec=data.block_spec, logger=None,
-    )
-    results = evaluate_and_plot(
-        cfg=quiet, dyn_sys=dyn_sys, test_dfs=data.test_dfs, nm_mapping=data.nm_mapping,
-        norm_stats=data.norm_stats, synth_cfg=data.synth_cfg, freq_s=data.freq_s,
-        plot_run_dir=Path(cfg.savedir) / "plots", logger=None, grad_masks=data.grad_masks,
-    )
-    return member_scores(cfg, dyn_sys, results)
-
-
 # ── Single full training run ──────────────────────────────────────
 
 
@@ -642,33 +539,18 @@ def train_and_evaluate(
     synth_cfg: Optional[SynthSpec],
     freq_s: float,
     logger,
-    deferred_report=None,
-    member_futures=None,
     head_stack: Optional[HeadStack] = None,
     block_spec: Optional[dict[str, dict]] = None,
 ) -> TrainedModel:
     """
     Train one model, evaluate it, plot, and write the reportcard.
 
-    When `cfg.ensemble_seeds > 1`, this also trains that many more models at
-    cfg.seed + 1 .. cfg.seed + ensemble_seeds - 1 (see `fit_member`)
-    and reports the spread across all of them. The primary run (this one, at
-    cfg.seed + 0) stays the one whose weights are logged, whose plots are
-    written, and whose reportcard is rendered — the ensemble adds error bars
-    around that one artifact, it does not change what artifact you get.
-
     Returns the run as a `TrainedModel`, its id read off `logger`.
     """
     train_t0 = tic()
-    # Reseed here rather than trust the caller to have left the RNG at
-    # cfg.seed: the ensemble loop below reseeds at cfg.seed + i for i > 0,
-    # and the primary (i = 0) needs the same explicit contract rather than
-    # an implicit "whatever the caller last seeded". A random seed (-1) is
-    # resolved once, here, so every member derives from the same base.
+    # Direct callers can also request a random seed. Record it for replay.
     cfg = replace(cfg, seed=set_seeds(cfg.seed))
-    logger.log_dict({"base_seed": cfg.seed,
-                     "member_seeds": [cfg.seed + i for i in range(cfg.ensemble_seeds)]},
-                    name="seeds.json")
+    logger.log_dict({"seed": cfg.seed}, name="seeds.json")
     dyn_sys, best_dev_loss = fit_dynamics(
         cfg,
         train_dfs=train_dfs, dev_dfs=dev_dfs,
@@ -707,21 +589,6 @@ def train_and_evaluate(
     )
     log_test_results(logger, test_results, nm_mapping)
 
-    ensemble = None
-    if cfg.ensemble_seeds > 1 and deferred_report is None:
-        scores = [member_scores(cfg, dyn_sys, test_results)]
-        if member_futures is not None:
-            scores.extend(f.result() for f in member_futures)
-        else:
-            data = PreparedData(train_dfs, dev_dfs, test_dfs, freq_s, nm_mapping,
-                                block_spec, norm_stats, grad_masks, synth_cfg, head_stack)
-            for i in range(1, cfg.ensemble_seeds):
-                if cfg.progress != "silent":
-                    print(f"Training ensemble member {i + 1}/{cfg.ensemble_seeds} "
-                          f"(seed={cfg.seed + i})...")
-                scores.append(fit_member(cfg, i, data))
-        ensemble = ensemble_spread(scores)
-
     logger.log_dict(describe_dynamics(dyn_sys, cfg), name=f"{RESULTS_DIR}/architecture.json")
 
     md = render_reportcard(
@@ -736,15 +603,8 @@ def train_and_evaluate(
             name: {"rows": sum(len(d) for d in dfs), "files": len(dfs)}
             for name, dfs in (("train", train_dfs), ("dev", dev_dfs), ("test", test_dfs))
         },
-        ensemble=ensemble, body_only=deferred_report is not None,
     )
-    if deferred_report is None:
-        write_reportcard(md, Path(cfg.savedir), logger=logger)
-    else:
-        # Batch workers return immediately. Only the dispatcher has all the
-        # scores needed to finish this report.
-        deferred_report.update(report=(md, hyperparameters_line(cfg)),
-                               scores=member_scores(cfg, dyn_sys, test_results))
+    write_reportcard(md, Path(cfg.savedir), logger=logger)
 
     return TrainedModel(
         run_id=logger.run.info.run_id,
@@ -752,5 +612,4 @@ def train_and_evaluate(
         best_dev_loss=best_dev_loss,
         train_time_s=train_time_s,
         test_results=test_results,
-        ensemble=ensemble,
     )

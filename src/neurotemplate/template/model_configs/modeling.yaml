@@ -89,16 +89,6 @@ device: null
 # small enough that one thread was fastest for every family and batch size
 # measured.
 threads: 1
-# How many independently-seeded models train_and_evaluate trains (each at
-# cfg.seed + i) and evaluates, reporting the min/median/max spread across them
-# instead of a single seed's draw. 1 reproduces today's single-model behaviour
-# exactly. Only the primary (offset-0) model's weights are logged, plotted, and
-# rendered on the reportcard — the ensemble adds error bars around that one
-# artifact, it does not change what you get.
-ensemble_seeds: 1
-# Maximum simultaneous CPU fits in a standalone ensemble, including its primary.
-# A batch uses its global --workers limit instead.
-ensemble_workers: 1
 # Precompute known commands and disturbances for eligible open-loop nssm models.
 # Floating-point rounding can differ over long horizons.
 batch_known_inputs: false
