@@ -213,7 +213,8 @@ def _verdict_section(
     else:
         lines.append("- **Physics:** no checks ran: define `synth_cfg` in nt_model.py "
                      "(`nt docs synth_cfg`).")
-    lines.append(
+    if not any("Rollout shape unavailable" in w for w in warnings):
+        lines.append(
         f"- **Rollout:** {len(flagged)} channel(s) ramp or drift past "
         f"{DRIFT_RATIO_WARN:g}× the truth over {test_horizon} (Rollout)."
         if flagged else
@@ -547,6 +548,7 @@ def render_reportcard(
     physics: Optional[list[ScenarioResult]] = None,
     physics_steps: Optional[int] = None,
     whiteness: Optional[list[Whiteness]] = None,
+    unavailable: Optional[list[str]] = None,
     persistence: Optional[list[ChannelMetrics]] = None,
     ensemble: Optional[EnsembleSpread] = None,
     head_stack: Optional[HeadStack] = None,
@@ -587,7 +589,7 @@ def render_reportcard(
     white = whiteness or []
     flagged = _flagged(stability or [])
 
-    warnings = _outside_bounds(head_stack, test_df)
+    warnings = _outside_bounds(head_stack, test_df) + (unavailable or [])
     if norm_stats is not None:
         frozen = degenerate_mapped_columns(norm_stats, nm_mapping)
         if frozen:

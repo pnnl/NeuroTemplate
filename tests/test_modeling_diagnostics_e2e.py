@@ -33,3 +33,21 @@ def test_the_checks_do_not_disturb_the_surrogate(tmp_path):
     for p, p0 in zip(dyn_sys.parameters(), before):
         assert torch.equal(p, p0)
         assert p.grad is None
+
+
+def test_one_target_retains_accuracy_and_explains_missing_shape():
+    from neurotemplate.modeling.pipeline import render_reportcard
+    nm, cfg = make_nm_mapping(), make_sysid_cfg()
+    raw = make_raw_df(n_rows=120)
+    stats = make_norm_stats(raw)
+    cfg.test_horizon = cfg.test_stride = "5m"
+    cfg.plot = False
+    system, _ = make_frozen_dynamics(cfg, nm, stats)
+    frames = [raw.iloc[:cfg.history_steps + 1]]
+    result = evaluate_and_plot(cfg=cfg, dyn_sys=system, test_dfs=frames,
+                               nm_mapping=nm, norm_stats=stats, synth_cfg=None,
+                               freq_s=300., plot_run_dir=None)
+    assert result.metrics[0].n_samples == 1
+    card = render_reportcard(cfg=cfg, dyn_sys=system, test_results=result,
+                             nm_mapping=nm, norm_stats=stats, test_dfs=frames)
+    assert "Rollout shape unavailable" in card and "n=1" in card

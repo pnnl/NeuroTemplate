@@ -117,7 +117,7 @@ def lr_p_value(parent_ll: float, parent_p: int, child_ll: float, child_p: int) -
     return chi2_sf(2 * (child_ll - parent_ll), child_p - parent_p)
 
 
-def ljung_box(residuals: list[torch.Tensor], lags: int) -> float:
+def ljung_box(residuals: list[torch.Tensor], lags: int) -> Optional[float]:
     """Ljung–Box p-value over standardised innovations, series pooled by
     summing their statistics: small means what the network leaves out still
     has structure in time."""
@@ -127,11 +127,13 @@ def ljung_box(residuals: list[torch.Tensor], lags: int) -> float:
         n = e.shape[0]
         lags_here = min(lags, n - 1)
         denominator = float((e * e).sum())
+        if not denominator > 0:
+            continue
         for k in range(1, lags_here + 1):
             rho = float((e[k:] * e[:-k]).sum()) / denominator
             statistic += n * (n + 2) * rho ** 2 / (n - k)
         df += lags_here
-    return chi2_sf(statistic, df)
+    return chi2_sf(statistic, df) if df else None
 
 
 @dataclass
