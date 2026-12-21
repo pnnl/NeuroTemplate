@@ -71,3 +71,27 @@ def test_manifest_reorders_files_and_refuses_changed_or_incomplete_targets():
         common_windows(6, 3, 3, 3, [], requested["a"])
     with pytest.raises(ValueError, match="changed"):
         manifest_starts(schedule, [("b",), ("changed",)], *args)
+
+
+def test_comparison_uses_origin_commands_and_disturbances_for_lead_one():
+    import pandas as pd
+    import torch
+    from control_fixtures import make_sysid_cfg
+    from neurotemplate.modeling.compare import forecast
+    from neurotemplate.modeling.dynamics import _rollout_system
+
+    class Pulse(torch.nn.Module):
+        def forward(self, y, u, d):
+            return u[:, -1] + d[:, -1]
+
+    cfg = make_sysid_cfg(history_steps=2)
+    frame = pd.DataFrame({"temp": [0.] * 4, "seconds": [0, 300, 600, 900],
+                          "command": [0., 2., 0., 0.], "weather": [0., 3., 0., 0.],
+                          "meter": [0., 0., 2., 0.]})
+    # Endpoint heat is aligned in preprocessing, as documented for --test.
+    frame["heat"] = frame.meter.shift(-1, fill_value=0.)
+    for drive in ["command", "heat"]:
+        mapping = {"Y": ["temp"], "U": [drive], "D": ["weather"], "t": ["seconds"]}
+        model = _rollout_system(Pulse(), cfg, mapping)
+        pred, _ = forecast(model, cfg, mapping, [frame], horizon=2)
+        assert pred[0, :, 0].tolist() == [5., 0.]
