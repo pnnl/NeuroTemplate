@@ -88,9 +88,8 @@ def _verdict_section(results, balance: Optional[ObjectiveBalance],
                      "scored steps: a clamp on the power path (Objective).")
     for s in sensitivity or []:
         if s.zero_share >= INSENSITIVE_AT:
-            lines.append(f"- ⚠️ The surrogate ignores `{s.column}` on "
-                         f"{s.zero_share * 100:.0f}% of recorded windows: its gradient is "
-                         "zero there, so no controller can learn or plan it.")
+            lines.append(f"- ⚠️ Zero one-step autograd gradient for `{s.column}` on "
+                         f"{s.zero_share * 100:.0f}% of sampled windows. See command_response.json for delayed effects.")
     if arch.get("solves"):
         capped = sum(n >= arch["max_iters"] for n in arch["solves"]) / len(arch["solves"])
         if capped > 0:

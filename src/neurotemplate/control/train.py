@@ -41,7 +41,7 @@ from neurotemplate.control.windows import (
 )
 from neurotemplate.control.controller import build_controller, describe_controller
 from neurotemplate.control.policy import check_schedules
-from neurotemplate.metrics.sensitivity import command_sensitivity
+from neurotemplate.metrics.sensitivity import command_response, command_sensitivity
 from neurotemplate.control.closed_loop import (
     build_closed_loop, build_control_loss, build_problem, power_term,
 )
@@ -139,9 +139,8 @@ def train_control(cfg: ControlConfig,
     if cfg.progress != "silent":
         for c in sensitivity:
             if c.zero_share == 1.0:
-                print(f"WARNING: the surrogate's outputs never move with {c.column!r} "
-                      "in any recorded window (an exact zero gradient); a controller "
-                      "cannot learn or plan that command.")
+                print(f"WARNING: zero one-step autograd gradient for {c.column!r} "
+                      "in all sampled windows.")
 
     trains = cfg.policy != "mpc"   # MPC plans through the surrogate; nothing to train
     policy_node = build_controller(cfg, sysid_cfg, nm_mapping, norm_stats, dyn_node)
@@ -222,6 +221,12 @@ def train_control(cfg: ControlConfig,
                         name=f"{RESULTS_DIR}/objective_diagnostics.json")
         logger.log_dict({c.column: c.zero_share for c in sensitivity},
                         name=f"{RESULTS_DIR}/command_sensitivity.json")
+
+        response = command_response(
+            dyn_sys, train_dfs, nm_mapping, cfg.device, outputs=objective.regulated or nm_mapping["Y"],
+            steps=min(cfg.horizon_steps, max(1, round(cfg.steps_per_hour))),
+            bounds=cfg.control_bounds, norm_stats=norm_stats)
+        logger.log_dict(response, name=f"{RESULTS_DIR}/command_response.json")
 
         write_run_summary(
             logger, stage="control", config_path=config_path, cfg=cfg,

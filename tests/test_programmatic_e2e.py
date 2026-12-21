@@ -251,7 +251,16 @@ def test_compare_trained_runs_without_original_csv(tmp_path, monkeypatch):
     from neurotemplate.modeling.load import resolve_artifacts_dir
 
     monkeypatch.chdir(tmp_path)
-    first, _, path = _surrogate_then_policy(tmp_path, "mlp", FIXTURES / "nt_model.py")
+    first, policy, path = _surrogate_then_policy(tmp_path, "mlp", FIXTURES / "nt_model.py")
+    results = resolve_artifacts_dir(None, policy.run_id) / "results"
+    commands = json.loads((results / "command_response.json").read_text())
+    references = json.loads((results / "control_metrics.json").read_text())["reference_response"]
+    assert (results / "reference_response.png").exists()
+    for probes in [commands["response"], references["0"]]:
+        assert probes
+        for sides in probes.values():
+            for side in ("up", "down"):
+                assert sides[side]["supported"] + sides[side]["unsupported"] > 0
     # The control fixture rewrites plant.csv with extra reference columns.
     make_raw_df(160).drop(columns="sec_elapsed").rename_axis("timestamp").to_csv(path)
     write_data_file(tmp_path, path)
