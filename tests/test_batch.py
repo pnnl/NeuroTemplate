@@ -29,21 +29,40 @@ def configs(root):
 def test_model_and_control_batch(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     model, control = configs(tmp_path)
-    models = run_batch([("first", replace(model, seed=1)), ("second", model)],
+    # A new run-summary metric can arrive before a unit is registered.
+    hook = tmp_path / "extra.py"
+    hook.write_text((FIXTURES / "nt_model.py").read_text() + """
+from neurotemplate.modeling import train
+original = train.run_summary_metrics
+train.run_summary_metrics = lambda result: dict(original(result), test_mae=0.75)
+""")
+    first = replace(model, seed=1, user_hooks_path=str(hook))
+    second = replace(model, model="nssm", predicts="value", seed=2)
+    models = run_batch([("first", first), ("second", second)],
                        2, tmp_path / "models")
     assert all(row["status"] == "complete" for row in models), models
+    from mlflow import MlflowClient
+    client = MlflowClient(tracking_uri=model.location)
+    assert client.get_run(models[0]["run_id"]).info.status == "FINISHED"
+    assert models[0]["metrics"]["test_mae"] == 0.75
+    assert models[0]["units"]["test_mae"] is None
+    assert "test_mae" not in models[1]["metrics"]
     controls = [(str(i), replace(control, sysid_run_id=row["run_id"]))
                 for i, row in enumerate(models)]
     controls.append(("broken", replace(control, sysid_run_id="missing")))
     policies = run_batch(controls, 2, tmp_path / "controls")
     assert policies[-1]["status"] == "failed" and policies[-1]["error"]
     assert len({r["run_id"] for r in models + policies[:2]}) == 4
-    for model_row, policy in zip(models, policies):
+    for model_row, policy, model_cfg in zip(models, policies, (first, second)):
         assert policy["plant"] == model_row["run_id"]
         for row, report in [(model_row, "reportcard.md"), (policy, "control_reportcard.md")]:
             assert row["status"] == "complete"
             assert row["units"].keys() == row["metrics"].keys()
-            assert (Path(row["artifacts"].removeprefix("file://")) / report).exists()
+            artifacts = Path(row["artifacts"].removeprefix("file://"))
+            assert (artifacts / report).exists()
+            snapshot, cfg = (("nt_model.py", model_cfg) if row is model_row
+                             else ("nt_control.py", control))
+            assert (artifacts / snapshot).read_text() == Path(cfg.user_hooks_path).read_text()
     assert json.loads(Path("controls/summary.json").read_text())["runs"] == policies
 
 

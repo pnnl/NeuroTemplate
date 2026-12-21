@@ -52,7 +52,7 @@ def _train(job, on_start):
     mlflow = load_mlflow()
     metrics = mlflow.artifacts.load_dict(f"runs:/{result.run_id}/{RUN_SUMMARY_NAME}")["metrics"]
     return dict(**deferred, metrics=metrics,
-                units={name: units[name] for name in metrics})
+                units={name: units.get(name) for name in metrics})
 
 
 def _worker(pipe):
