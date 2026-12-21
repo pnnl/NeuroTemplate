@@ -164,3 +164,35 @@ pipeline.get_sw_dict_multi = record_windows
         return records, row["metrics"], row["spread"]
 
     assert launch(1) == launch(2)
+
+
+def test_worker_exit_and_late_primary(tmp_path, monkeypatch):
+    """Hold the primary until the second fit completes, then lose a worker."""
+    monkeypatch.chdir(tmp_path)
+    cfg, _ = configs(tmp_path)
+    hook = tmp_path / "order.py"
+    hook.write_text("""
+import json
+import os
+from pathlib import Path
+import time
+
+def block_mapping(mapping, cfg):
+    if cfg.seed == 30:
+        os._exit(17)
+    if Path(cfg.savedir).parent.name == "0":
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            members = json.loads(Path("pool/summary.json").read_text())["runs"][0]["members"]
+            if members[1]["status"] == "complete":
+                return None
+            time.sleep(.05)
+        raise RuntimeError("extra member never ran concurrently")
+""")
+    model = replace(cfg, user_hooks_path=str(hook))
+    runs = run_batch([("late", replace(model, seed=10, ensemble_seeds=2)),
+                      ("crash", replace(model, seed=30)),
+                      ("remaining", replace(model, seed=40))], 2, tmp_path / "pool")
+    assert [r["status"] for r in runs] == ["complete", "failed", "complete"]
+    assert runs[0]["spread"]["n_seeds"] == 2
+    assert "code 17" in runs[1]["error"]

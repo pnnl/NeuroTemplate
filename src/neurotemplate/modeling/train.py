@@ -75,6 +75,9 @@ def train_model(cfg: ModelingConfig,
     cfg.device = resolve_device(cfg.device)
     set_threads(cfg.threads)
     cfg.seed = set_seeds(cfg.seed)
+    if parallel and cfg.progress != "silent":
+        print(f"Ensemble seeds {list(range(cfg.seed, cfg.seed + cfg.ensemble_seeds))}, "
+              f"up to {cfg.ensemble_workers} CPU workers")
     hooks = load_modeling_hooks(cfg)
 
     original = deepcopy(cfg) if parallel else None

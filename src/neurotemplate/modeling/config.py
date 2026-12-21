@@ -181,6 +181,8 @@ class ModelingConfig(TimedWindows):
     synth_n_plot: int = 4
 
     def validate(self) -> None:
+        if type(self.ensemble_workers) is not int or type(self.ensemble_seeds) is not int:
+            raise ValueError("ensemble_workers and ensemble_seeds must be integers")
         if type(self.batch_known_inputs) is not bool:
             raise ValueError("batch_known_inputs must be true or false")
         for name in [
