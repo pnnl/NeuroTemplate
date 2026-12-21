@@ -65,6 +65,7 @@ from neurotemplate.modeling.dynamics import describe_dynamics, fill_spinup
 from neurotemplate.modeling.plotting import plot_predictions, plot_synthetic
 from neurotemplate.metrics.model_card import (
     EnsembleSpread,
+    hyperparameters_line,
     render_reportcard as _render_reportcard,
     spread_stats,
 )
@@ -425,6 +426,7 @@ def render_reportcard(
     train_time_s: Optional[float] = None,
     split_sizes: Optional[dict[str, dict[str, int]]] = None,
     ensemble: Optional[EnsembleSpread] = None,
+    body_only: bool = False,
 ) -> str:
     """
     Render the markdown reportcard for one run.
@@ -457,7 +459,7 @@ def render_reportcard(
         best_dev_loss=best_dev_loss,
         train_time_s=train_time_s,
         test_time_s=test_results.test_time_s,
-        split_sizes=split_sizes,
+        split_sizes=split_sizes, body_only=body_only,
     )
 
 
@@ -734,14 +736,15 @@ def train_and_evaluate(
             name: {"rows": sum(len(d) for d in dfs), "files": len(dfs)}
             for name, dfs in (("train", train_dfs), ("dev", dev_dfs), ("test", test_dfs))
         },
-        ensemble=ensemble,
+        ensemble=ensemble, body_only=deferred_report is not None,
     )
     if deferred_report is None:
         write_reportcard(md, Path(cfg.savedir), logger=logger)
     else:
         # Batch workers return immediately. Only the dispatcher has all the
         # scores needed to finish this report.
-        deferred_report.update(report=md, scores=member_scores(cfg, dyn_sys, test_results))
+        deferred_report.update(report=(md, hyperparameters_line(cfg)),
+                               scores=member_scores(cfg, dyn_sys, test_results))
 
     return TrainedModel(
         run_id=logger.run.info.run_id,

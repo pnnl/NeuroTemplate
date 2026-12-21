@@ -178,13 +178,14 @@ def _collect(run, location):
                    error=", ".join(errors))
         return
     if len(members) > 1:
-        from neurotemplate.metrics.model_card import ensemble_section
+        from neurotemplate.metrics.model_card import finish_reportcard
         from neurotemplate.modeling.pipeline import ensemble_spread
         from neurotemplate.common.tracking import load_mlflow
         try:
             spread = ensemble_spread([m["scores"] for m in members])
             client = load_mlflow().MlflowClient(tracking_uri=location)
-            report = primary["report"] + "\n" + ensemble_section(spread)
+            body, footer = primary["report"]
+            report = finish_reportcard(body, spread, footer)
             client.log_text(run["run_id"], report, "reportcard.md")
             client.set_terminated(run["run_id"], "FINISHED")
             run["spread"] = asdict(spread)

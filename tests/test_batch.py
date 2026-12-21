@@ -90,7 +90,11 @@ def test_shared_pool_matches_serial_ensemble(tmp_path, monkeypatch):
     assert parallel.ensemble == serial.ensemble
     assert parallel.test_results.metrics == serial.test_results.metrics
     report = Path(runs[0]["artifacts"].removeprefix("file://")) / "reportcard.md"
+    from neurotemplate.common.tracking import artifact_file
+    serial_card = artifact_file(serial.run_id, "reportcard.md").read_text()
+    heading = "## Seed ensemble spread"
     assert "Across **3** seeds" in report.read_text()
+    assert report.read_text().split(heading)[1] == serial_card.split(heading)[1]
 
 
 def test_member_failure_one_worker_preserves_independent_success(tmp_path, monkeypatch):
