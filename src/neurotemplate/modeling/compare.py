@@ -96,7 +96,7 @@ def compare_runs(ids, test=None, horizon=None):
     for i, (df, (sha, _, source, coverage)) in enumerate(zip(frames, records)):
         starts, eligible = common_windows(len(df), history, steps, stride, coverage)
         manifest["files"].append(dict(id=i, source=source, sha256=sha, rows=len(df),
-                                      history=history, outside_common_support=len(df)-history-eligible,
+                                      history=history, outside_common_support=max(0, len(df)-history-eligible),
                                       eligible=eligible, complete_windows=len(starts)))
         for s in starts:
             windows.append(df.iloc[s-history:s+steps])
@@ -105,14 +105,26 @@ def compare_runs(ids, test=None, horizon=None):
     if not windows:
         raise ValueError("No complete common forecast windows. Supply --test or a shorter --horizon.")
 
-    rows, profiles = [], []
+    rows, profiles, continuous = [], [], []
     for run, (model, cfg, nm, _) in zip(ids, models):
         pred, ms = forecast(model, cfg, nm, windows, steps)
         arch = describe_dynamics(model, cfg)
         profiles.append(dict(run=run, architecture=arch["factory"], history=cfg.deepest_lag + 1,
                              spinup=cfg.spinup_steps, initialization=cfg.history_steps,
-                             parameters=arch["param_count"], evaluation_ms=ms,
+                             parameters=sum(p.numel() for p in model.parameters() if p.requires_grad),
+                             evaluation_ms=ms,
                              inputs={key: nm[key] for key in ("Y", "U", "D")}))
+        # A second evaluation never restarts within a file. Keep its errors
+        # separate from complete, paired forecast windows.
+        for file_id, df in enumerate(frames):
+            if len(df) <= history:
+                continue
+            trajectory, _ = forecast(model, cfg, nm, [df], len(df) - history, repeat=1)
+            for output in outputs:
+                values = trajectory[0, :, nm["Y"].index(output)]
+                continuous.append(pd.DataFrame(dict(
+                    run=run, output=output, file=file_id, target=df.index[history:],
+                    measured=df[output].values[history:], prediction=values)))
         for i, window in enumerate(windows):
             for output in outputs:
                 rows.append(pd.DataFrame(dict(
@@ -121,4 +133,4 @@ def compare_runs(ids, test=None, horizon=None):
                     lead=np.arange(1, steps + 1), measured=window[output].values[-steps:],
                     persistence=window[output].iloc[-steps-1],
                     prediction=pred[i, :, nm["Y"].index(output)])))
-    return pd.concat(rows, ignore_index=True), profiles, manifest
+    return pd.concat(rows, ignore_index=True), profiles, manifest, pd.concat(continuous)

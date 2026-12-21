@@ -48,7 +48,7 @@ def test_monotone_ramp_is_flagged_despite_small_rmse():
     assert s.pred_rise_fraction == pytest.approx(1.0)
     assert s.true_rise_fraction < 0.6
     assert s.rise_excess > 0.25, "a ramp must exceed the reportcard warn line"
-    assert s.drift_ratio > 2.0
+    assert s.looks_like_ramp()
 
 
 def test_monotone_truth_is_not_flagged():
@@ -63,7 +63,7 @@ def test_monotone_truth_is_not_flagged():
     assert s.pred_rise_fraction == pytest.approx(1.0)
     assert s.true_rise_fraction == pytest.approx(1.0)
     assert s.rise_excess == pytest.approx(0.0)
-    assert s.drift_ratio == pytest.approx(1.0)
+    assert abs(s.error_trend_per_hour) < 1e-5
 
 
 def test_a_prediction_that_stops_moving_is_flagged():
@@ -101,3 +101,15 @@ def test_averaged_over_windows_not_pooled():
     s = rollout_stability(pred, true, ["zone"])[0]
     good_rise = float((good.diff(dim=1) > 0).float().mean())
     assert s.pred_rise_fraction == pytest.approx((good_rise + 1.0) / 2, abs=1e-5)
+
+
+def test_signed_hourly_trend_and_noise():
+    truth = _cycle(276).double().repeat(6, 1, 1)
+    ramp = torch.arange(276, dtype=torch.float64).reshape(1, -1, 1) / 12
+    for error, slope in [(0, 0), (2, 0), (-.25 * ramp, -.25)]:
+        s, = rollout_stability(truth + error, truth, ["zone"], 300.)
+        assert s.error_trend_per_hour == pytest.approx(slope, abs=1e-10)
+    for seed in range(20):
+        noise = torch.randn(truth.shape, generator=torch.Generator().manual_seed(seed))
+        s, = rollout_stability(truth + .3 * truth.std() * noise, truth, ["zone"], 300.)
+        assert not s.looks_like_ramp()

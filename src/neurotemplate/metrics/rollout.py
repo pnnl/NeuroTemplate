@@ -78,6 +78,7 @@ class RolloutStability:
     true_rise_fraction: float
     pred_drift: float
     true_drift: float
+    error_trend_per_hour: float
 
     @property
     def rise_excess(self) -> float:
@@ -105,16 +106,6 @@ class RolloutStability:
             return False
         return (self.pred_rise_fraction < extreme
                 or self.pred_rise_fraction > 1.0 - extreme)
-
-    @property
-    def drift_ratio(self) -> float:
-        """Predicted drift over true drift. ~1 is healthy; large means a ramp.
-
-        inf when the truth does not drift at all but the prediction does.
-        """
-        if self.true_drift > 0:
-            return self.pred_drift / self.true_drift
-        return float("inf") if self.pred_drift > 0 else 1.0
 
 
 def _check_rollout_shapes(y_pred: torch.Tensor, y_true: torch.Tensor,
@@ -175,6 +166,7 @@ def rollout_stability(
     y_pred: torch.Tensor,
     y_true: torch.Tensor,
     channel_names: list[str],
+    step_s: float = 3600.,
 ) -> list[RolloutStability]:
     """Per-channel rollout shape diagnostics. Same tensor contract as
     `per_channel_metrics`: [batch, time, ny] in physical units.
@@ -192,6 +184,10 @@ def rollout_stability(
     pred = y_pred.detach().cpu()
     true = y_true.detach().cpu()
 
+    hours = torch.arange(pred.shape[1], dtype=torch.float64) * (step_s / 3600.)
+    hours -= hours.mean()
+    slopes = ((pred.double() - true.double()) * hours[None, :, None]).sum(1) / hours.square().sum()
+
     def rise(x: torch.Tensor) -> float:
         """Mean over windows of the fraction of increasing steps."""
         return float((x.diff(dim=1) > 0).float().mean(dim=1).mean())
@@ -207,6 +203,7 @@ def rollout_stability(
             true_rise_fraction=rise(true[:, :, i]),
             pred_drift=drift(pred[:, :, i]),
             true_drift=drift(true[:, :, i]),
+            error_trend_per_hour=float(slopes[:, i].mean()),
         )
         for i, name in enumerate(channel_names)
     ]
@@ -222,7 +219,7 @@ def stability_to_dict(stability: list[RolloutStability]) -> dict:
             "rise_excess": s.rise_excess,
             "pred_drift": s.pred_drift,
             "true_drift": s.true_drift,
-            "drift_ratio": s.drift_ratio,
+            "error_trend_per_hour": s.error_trend_per_hour,
             "looks_like_ramp": s.looks_like_ramp(),
         }
         for s in stability

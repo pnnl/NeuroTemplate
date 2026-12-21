@@ -10,7 +10,7 @@ from neurotemplate.modeling.compare import compare_runs
 
 def publish(ids, test=None, horizon=None, name=None):
     mlflow = load_mlflow()
-    rows, profiles, manifest = compare_runs(ids, test, horizon)
+    rows, profiles, manifest, continuous = compare_runs(ids, test, horizon)
     for profile in profiles:
         source = mlflow.get_run(profile["run"])
         profile.update(training_s=source.data.metrics.get("train_time"),
@@ -23,8 +23,11 @@ def publish(ids, test=None, horizon=None, name=None):
             folder = Path(tmp)
             data = folder / "data"
             data.mkdir()
+            continuous.to_csv(data / "continuous.csv", index=False)
             rows.to_csv(data / "forecasts.csv", index=False)
             (data / "manifest.json").write_text(json.dumps(dict(manifest, profiles=profiles), indent=2))
+            from neurotemplate.modeling.comparison_report import write_report
+            write_report(folder, rows, profiles, manifest)
             mlflow.log_artifacts(tmp, artifact_path="comparison")
         return run.info.run_id
 

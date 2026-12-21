@@ -53,7 +53,6 @@ from neurotemplate.metrics.keys import MetricLog
 from neurotemplate.metrics.rollout import (
     ChannelMetrics,
     RolloutStability,
-
     metrics_to_dict,
     per_channel_metrics,
     rollout_stability,
@@ -265,7 +264,7 @@ def evaluate_and_plot(
     unavailable = []
     stability = []
     if pred.shape[1] >= 2:
-        stability = rollout_stability(pred, true, nm_mapping["Y"])
+        stability = rollout_stability(pred, true, nm_mapping["Y"], freq_s)
     else:
         unavailable.append("Rollout shape unavailable (1 target per window, need 2).")
 
@@ -510,7 +509,8 @@ def log_test_results(
         score = skill(m.rmse, baseline)
         rows.add("test_", m.name, "Y", "_skill", None if math.isnan(score) else score, "1")
     for st in test_results.stability:
-        rows.add("test_", st.name, "Y", "_drift_ratio", st.drift_ratio, "1")
+        rows.add("test_", st.name, "Y", "_error_trend_per_hour", st.error_trend_per_hour,
+                 "physical/hour")
     for w in test_results.whiteness:
         rows.add("test_", w.name, "Y", "_white", float(w.white), "1")
     if test_results.physics is not None:

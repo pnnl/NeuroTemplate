@@ -353,9 +353,10 @@ threshold.
   surrogate. A small equilibrium drift after an honest attempt is worth
   noting and moving past. What the other outputs did in each scenario is in
   `results/readout_channels.json`.
-- **Rollout**: channels whose rollout ramps (monotone, unlike the truth) or
-  drifts more than twice the truth's own drift. A model that has stopped
-  responding to its inputs emits a ramp that a short window's error hides.
+- **Rollout** flags channels that ramp while the observations do not.
+  The stability artifact includes descriptive endpoint movement and the
+  signed slope of prediction minus observation in channel units per hour.
+  There is no ratio warning when a periodic signal returns to its start.
 
 Test error is measured on the excitation in your data, which is rarely
 where a controller will drive the plant. The rollout and physics sections
@@ -398,6 +399,49 @@ application directory, its channel list is grouped by `data.yaml`'s roles
 training, `nt data ladder` and `nt data thermostat` report a thermal zone's network and
 thermostat (see "rc_network"). All are advice, not checks. Deriving or shifting a column
 belongs in your prep script.
+
+## Compare saved models
+
+Run from the project with the source MLflow store.
+
+```bash
+nt model compare RUN_A RUN_B RUN_C
+nt model compare RUN_A RUN_B --test data/october.csv --horizon 24h --name october
+```
+
+Every new model run saves its test CSVs and forecast windows under
+`evaluation/`, even with plotting disabled. These artifacts include the
+test records, so use a tracking store appropriate for those data. The
+default comparison checks file contents irrespective of order or path.
+For different datasets or older runs without these records, supply
+`--test` followed by one or more common CSVs. The saved model and hooks
+must still load in this version.
+
+Each run keeps its own history, spinup and training normalization. Comparison
+replays the checkpoints from common cutoffs inside the shared predicted
+rows, scoring only complete windows and shared outputs. It uses the shortest
+saved horizon unless overridden and the smallest stride up to that horizon.
+With explicit data, all rows after the longest initialization are eligible.
+Lead one ends one interval after the last observed value. Commands and
+disturbances apply at interval start. Shift endpoint heat measurements back
+one row within each file before using them as a drive. Recorded future
+inputs make these diagnostic replays.
+
+Open the new run in the MLflow experiment `model_comparisons`. Under
+`comparison/`, start with `summary.html` and select an output. Open
+`trajectories.html` for predictions and residuals or `forecast_errors.html`
+for RMSE and signed error by lead. Download the HTML files together to
+use the links and interactive plots offline if the UI blocks scripts.
+The data folder contains the manifest, paired values, per-window and
+per-lead scores, and a separate continuous rollout per file. A blank
+first-hour score means the horizon does not cover an hour. Skill is
+one minus RMSE divided by persistence RMSE and is unavailable for an
+exact persistence baseline.
+
+For one release `test_rmse` aliases the unitless `test_normalized_rmse`.
+Use `metrics.get("test_normalized_rmse", metrics.get("test_rmse"))` to
+read either generation. Channel RMSEs retain physical units. The
+`results/metric_keys.json` artifact maps tracking keys to raw labels.
 
 ## Rescoring, scripting
 

@@ -12,8 +12,8 @@ class MetricLog:
     def add(self, prefix, label, role, suffix, value, units, *, scenario=None):
         raw = label if scenario is None else f"{scenario} | {label}"
         key = prefix + (metric_key(raw) or "unnamed") + suffix
-        if units == "physical":
-            units = parse_column_unit(label) or "physical (unspecified)"
+        if units.startswith("physical"):
+            units = units.replace("physical", parse_column_unit(label) or "physical (unspecified)")
         info = dict(label=label, role=role, units=units, scenario=scenario,
                     statistic=prefix + suffix)
         self.rows.append((key, info, value))

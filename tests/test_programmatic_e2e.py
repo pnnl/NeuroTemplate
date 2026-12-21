@@ -268,4 +268,6 @@ def test_compare_trained_runs_without_original_csv(tmp_path, monkeypatch):
     assert manifest["runs"] == ids
     assert manifest["windows"][0]["origin"] == str(make_raw_df().index[5])
     assert manifest["profiles"][1]["spinup"] == 6
-    assert (folder / "data/forecasts.csv").is_file()
+    for name in ["summary.html", "trajectories.html", "forecast_errors.html",
+                 "data/forecasts.csv", "data/metrics.csv", "data/windows.csv"]:
+        assert (folder / name).is_file()
