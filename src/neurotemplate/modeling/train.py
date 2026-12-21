@@ -40,7 +40,7 @@ LOGGED_METRICS = ["train_loss", "dev_loss", "ref_loss", "grad_penalty", "time",
 
 @beartype
 def train_model(cfg: ModelingConfig,
-                config_path: Optional[str] = None) -> TrainedModel:
+                config_path: Optional[str] = None, *, on_start=None) -> TrainedModel:
     """Train, evaluate and log one model as its own MLflow run.
 
     `cfg` comes from `load_config` or is built in code; it is validated
@@ -65,6 +65,8 @@ def train_model(cfg: ModelingConfig,
     cfg.run = " + ".join(names) + " " + cfg.run
 
     with tracked_run(cfg, stdout=STDOUT_METRICS, logout=LOGGED_METRICS) as logger:
+        if on_start is not None:
+            on_start(logger.run.info)
         snapshot_hooks(hooks, MODELING_SNAPSHOT, logger)
         result = train_and_evaluate(cfg, logger=logger, **vars(data))
         write_run_summary(

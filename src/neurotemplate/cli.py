@@ -30,11 +30,13 @@ from neurotemplate.common.terminal import install
 # commands; the help text is derived from it.
 COMMANDS: dict[tuple[str, str], str] = {
     ("model", "train"):       "neurotemplate.modeling.cli.train:main",
+    ("model", "batch"):       "neurotemplate.batch:model_batch",
     ("model", "load"):        "neurotemplate.modeling.cli.load:main",
     ("data", "ladder"):       "neurotemplate.modeling.cli.data:ladder_main",
     ("data", "thermostat"):   "neurotemplate.modeling.cli.data:thermostat_main",
     ("data", "plot"):         "neurotemplate.modeling.cli.data_plot:main",
     ("control", "train"):     "neurotemplate.control.cli.train:main",
+    ("control", "batch"):     "neurotemplate.batch:control_batch",
     ("control", "gap"):       "neurotemplate.control.cli.gap:main",
     ("export", "model"):      "neurotemplate.export.cli:model_main",
     ("export", "policy"):     "neurotemplate.export.cli:policy_main",
