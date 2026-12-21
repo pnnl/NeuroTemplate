@@ -115,28 +115,27 @@ def test_signed_hourly_trend_and_noise():
         assert not s.looks_like_ramp()
 
 
-def test_cycling_error_ramp_crosses_dev_envelope():
+def test_same_drift_on_dev_and_test_cannot_raise_the_warning_limit():
     from types import SimpleNamespace
     import pandas as pd
     from neurotemplate.metrics.model_card import _flagged, _rollout_section
     from neurotemplate.modeling.pipeline import calibrate_trends
 
-    truth = _cycle(24).double()
-    hours = torch.arange(24, dtype=torch.float64).reshape(1, -1, 1) / 12
-    stability = rollout_stability(truth - .5 * hours, truth, ["zone"], 300.)
-    s, = stability
-    assert not s.looks_like_ramp()
-    cfg = SimpleNamespace(history_steps=1, test_horizon_steps=24, test_stride_steps=24,
+    # Identical splits. A model-based calibration would absorb this ramp.
+    truth = _cycle(120).double().repeat(2, 1, 1)
+    hours = torch.arange(120, dtype=torch.float64).reshape(1, -1, 1) / 12
+    cfg = SimpleNamespace(history_steps=1, test_horizon_steps=120, test_stride_steps=120,
                           device=torch.device("cpu"))
-    frame = pd.DataFrame({"zone": [0.] * 49, "seconds": range(49)})
+    frame = pd.DataFrame({"zone": [24., *truth.flatten().tolist()], "seconds": range(241)})
     mapping = {"Y": ["zone"], "U": [], "D": [], "t": ["seconds"]}
 
-    def dev(data):
-        prediction = torch.zeros(2, 26, 1)
-        prediction[:, 1:-1] = torch.tensor([.1, -.2]).reshape(-1, 1, 1) * hours
-        return {"yn": prediction, "Y": data["Y"]}
-
-    calibrate_trends(cfg, dev, [frame], mapping, 300., stability)
-    assert s.dev_trend_limit == pytest.approx(.2)
-    assert s.exceeds_dev_trend
-    assert "dev limit ±0.2" in _rollout_section(_flagged(stability), "2h")
+    for slope in (0., -.5, .5):
+        stability = rollout_stability(truth + slope * hours, truth, ["zone"], 300.)
+        calibrate_trends(cfg, [frame], mapping, 300., stability)
+        s, = stability
+        assert not s.looks_like_ramp()
+        assert s.error_trend_per_hour == pytest.approx(slope)
+        assert 0 < s.dev_trend_limit < .5
+        assert s.exceeds_dev_trend == (slope != 0)
+        if slope:
+            assert "persistence" in _rollout_section(_flagged(stability), "10h")

@@ -215,7 +215,7 @@ def _verdict_section(
         calibrated = [s for s in stability if s.dev_trend_limit is not None]
         ramps = sum(s.looks_like_ramp() for s in stability)
         growth = (f"{sum(s.exceeds_dev_trend for s in calibrated)} of {len(calibrated)} "
-                  "outside the dev trend range" if calibrated else "dev trend limits unavailable")
+                  "above the dev persistence limit" if calibrated else "dev trend limits unavailable")
         lines.append(f"- **Rollout:** {ramps} ramps over {test_horizon}, {growth}.")
     lines += [f"- ⚠️ {w}" for w in warnings]
     lines.append(f"\nEvery instrument's full output is in `{RESULTS_DIR}/` beside this card.")
@@ -504,14 +504,13 @@ def _flagged(stability: list[RolloutStability]) -> list[RolloutStability]:
 
 
 def _rollout_section(flagged: list[RolloutStability], test_horizon) -> Optional[str]:
-    """Shape, not error: a model that stopped responding to its inputs emits
-    a ramp a short window's RMSE can hide."""
+    """Report monotone predictions and systematic error growth."""
     if not flagged:
         return None
-    body = ["Signed error trends in channel units per hour. The limit is the largest "
-            "absolute slope on a development window of the same length."]
+    body = ["Signed error trends in channel units per hour. The limit is the mean absolute "
+            "persistence error slope on development windows of the same length."]
     for s in flagged[:WORST_ROWS]:
-        reason = "monotone ramp" if s.looks_like_ramp() else "outside dev range"
+        reason = "monotone ramp" if s.looks_like_ramp() else "above persistence limit"
         limit = f", dev limit ±{s.dev_trend_limit:.3g}" if s.dev_trend_limit is not None else ""
         body.append(f"- {s.name} {s.error_trend_per_hour:+.3g}{limit} ({reason})")
     return _section("Rollout", "\n".join(body))

@@ -171,6 +171,7 @@ def error_slopes(pred, true, step_s):
     hours = torch.arange(pred.shape[1], dtype=torch.float64, device="cpu") * (step_s / 3600.)
     hours -= hours.mean()
     error = pred.cpu().double() - true.cpu().double()
+    error -= error.mean(dim=1, keepdim=True)
     return (error * hours[None, :, None]).sum(1) / hours.square().sum()
 
 
