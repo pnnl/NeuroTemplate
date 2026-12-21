@@ -63,3 +63,10 @@ timings, metrics, units and failures. A failed member fails its ensemble.
 Other jobs continue and the batch exits unsuccessfully. Ctrl-C stops the pool
 and records unfinished jobs. Startup and tracking costs can outweigh parallel
 speedups for short fits. Measure with `benchmarks/cpu_batch.py`.
+
+For open-loop `nssm` training, `--set batch_known_inputs=true` computes the
+command and disturbance networks across time before predicting outputs.
+This is independent of worker count. It defaults to false. Feedback,
+predicted-output hinges, upstream-driven blocks, custom networks and other
+model families keep the ordinary rollout. See the
+[CPU measurements](src/neurotemplate/docs/cpu-throughput.md) for limitations.

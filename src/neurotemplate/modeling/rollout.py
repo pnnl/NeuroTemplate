@@ -32,12 +32,21 @@ class WindowedSystem(SystemPreview):
     window comes from.
     """
 
+    batch_known_inputs = False
+
     def forward(self, input_dict: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         data = input_dict.copy()      # never adds keys to the caller's dict
         nsteps = (self.nsteps if self.nsteps is not None
                   else data[self.nstep_key].shape[1] - self.start_iter)
         data = self.init(data)
         rollout = RolloutBuffers(data, self.rollout_keys)
+        if self.batch_known_inputs:
+            from neurotemplate.modeling.known_inputs import prepare_steps
+            advance = prepare_steps(self, data, nsteps)
+            if advance is not None:
+                for step in range(nsteps):
+                    rollout.append({"yn": advance(rollout["yn"], step)})
+                return rollout.collapse()
         for i in range(self.start_iter, self.start_iter + nsteps):
             for node in self.nodes:
                 input_map = _windows_wanted(node)

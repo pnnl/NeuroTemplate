@@ -21,3 +21,33 @@ every 100 ms. Shared pages can be counted more than once.
 
 One worker was fastest on this small job. Measure longer fits on the target
 machine before increasing concurrency.
+
+## Known inputs in one NSSM rollout
+
+Run each mode in a fresh interpreter.
+
+```sh
+PYTHONPATH=tests uv run --extra dev python benchmarks/rollout.py
+PYTHONPATH=tests uv run --extra dev python benchmarks/rollout.py --batch
+```
+
+The fixture uses seed 7, batch size 32, a five-minute cadence, two hidden layers
+of width 32 and value prediction. Each row shows the median and range of five
+trials after a warmup. The fit includes ten training iterations and dev scoring.
+Trajectory timings include forward and backward. Process peak RSS was 360.4 MiB
+for stepwise execution and 359.8 MiB for batched execution.
+
+| Work | Stepwise ms | Batched ms |
+|---|---|---|
+| Fit | 123.97 (121.81–126.90) | 72.11 (69.06–73.03) |
+| 1 h | 3.53 (3.52–3.59) | 1.96 (1.92–2.01) |
+| 8 h | 28.90 (28.30–29.75) | 13.82 (13.56–14.10) |
+| 24 h | 86.21 (85.75–89.13) | 41.38 (40.93–42.53) |
+
+`tests/test_known_inputs.py` compares all outputs with absolute tolerance
+1e-5, parameter and input gradients with absolute and relative tolerance
+1e-5, and weights after one Adam update with absolute tolerance 1e-6 and
+relative tolerance 1e-5. It also verifies an ONNX package. These checks use
+a trained reference model. Changing the matrix batch size can alter rounding,
+which unstable recurrent systems can amplify. The optimization stays opt-in.
+Linear models retain the existing behavior pending separate measurements.
