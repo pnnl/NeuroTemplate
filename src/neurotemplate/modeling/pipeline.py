@@ -335,7 +335,7 @@ def one_step_residuals(cfg, dyn_sys, test_dfs: list[DataFrame],
             h = cfg.history_steps
             errors.append((out["yn"][:, h, :] - out["Y"][:, h, :]).cpu().numpy())
     pooled = np.concatenate(errors)
-    return {f"{i} {frame.attrs.get('path', '')}".strip(): pooled[source == i]
+    return {frame.attrs.get("path") or str(i): pooled[source == i]
             for i, frame in enumerate(test_dfs)}
 
 
