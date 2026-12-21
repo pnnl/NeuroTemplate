@@ -154,6 +154,8 @@ class SampledGradientPenalty:
                 for key, grad in zip(leaves, grads):
                     if grad is None:     # an input this output does not read
                         continue
+                    if key == "U":
+                        grad = grad[..., :self.model.nu]  # added demand has no sign
                     # Shift this column throughout the history, all else fixed.
                     total = total + relu(-grad.sum(dim=1) * self.signs[key][i]).sum()
         return total / (self.n_samples * self.n_constrained)

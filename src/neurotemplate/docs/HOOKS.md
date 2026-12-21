@@ -72,8 +72,8 @@ only the family the block takes reads its entry. `nt data ladder` and `nt data t
 there is no default, because a prior about a building is yours to state and those commands are where
 the data states it.
 
-Any other block may read a setpoint through a hinge, which changes the physics rather than the
-shapes, against the block's own predicted state:
+By default a hinge replaces its command for all consumers. For example, a zone can
+compute demand from its own predicted temperature.
 
 ```python
 "zone_b": {..., "inputs": {
@@ -84,8 +84,29 @@ shapes, against the block's own predicted state:
 }}
 ```
 
-A setpoint past the zone then commands nothing, as on a real thermostat. Without it a model renders a
-setpoint as a smooth, always-active push, and a controller trained on it inherits that.
+To keep the command and add local demand (the m61 layout), declare
+`keep: true` on a learned block. For example, with both setpoints shared
+and the room predicted by a separate block, use this block mapping.
+
+```python
+{
+    "zone": {"Y": ["Room"]},
+    "equipment": {
+        "Y": ["Heat", "Power"], "reads": ["Room"],
+        "inputs": {
+            "Heating SP": {"target": "Room", "map": "relu", "keep": True},
+            "Cooling SP": {"target": "Room", "map": "nrelu", "keep": True},
+        },
+    },
+}
+```
+
+Only equipment gets the two additional inputs. Each uses the setpoint's
+lag and corresponding temperature row, including predicted feedback. The
+difference is computed in physical units and divided by the largest active
+difference over the fitted ranges. Zero stays zero. The added slots follow
+command order. The model card reports expanded widths. Changing `keep`
+requires a new fit. Keep existing declarations to reload existing weights.
 
 ## custom_models
 

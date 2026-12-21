@@ -150,6 +150,11 @@ def make(package):
 CASES = {
     "nssm": (make_cfg(model="nssm", past=UNIFORM), MAPPING, None, None),
     "gru, 2 layers": (make_cfg(model="gru", num_layers=2, past=UNIFORM), MAPPING, None, None),
+    "shared raw and appended": (make_cfg(model="mlp"), MAPPING, {
+        "north": {"Y": ["north T"], "reads": ["south T"],
+                  "inputs": {"north sp": {"target": "south T", "map": "relu", "keep": True}}},
+        "south": {"Y": ["south T"]},
+    }, None),
     "mlp per block": (make_cfg(model="mlp", past=UNIFORM), MAPPING, SPLIT, None),
     "bounded heads": (make_cfg(model="nssm", past=UNIFORM), MAPPING, None,
                       lambda: [BoundedHead(lo=0.0, hi=float("inf")),

@@ -63,10 +63,9 @@ The setpoint hinge
     }
 
 The setpoint reaches the family as `relu(zone − setpoint)` (`nrelu`, cooling) or
-`relu(setpoint − zone)` (`relu`, heating), against one of the block's *own* Y channels;
-see `hinge`. Pairing with another block's channel is refused: that is what `reads` is
-for. A block with a hinge has exactly one Y channel. An `rc_network` block declares none:
-a `thermostat` block is the setpoint's physics.
+`relu(setpoint − zone)` (`relu`, heating), against its own Y or a current-row `reads`
+channel. With `keep: true` the block receives the raw command and the hinge.
+The default still replaces the input for every consumer.
 
 Nothing is inferred: a dataset whose actuator is metered power rather than a setpoint
 never writes one.
@@ -254,19 +253,16 @@ def _resolve_inputs(spec: dict, block: str, y_names: list[str],
         if column not in u_names:
             problems.append(f"`inputs` names {column!r}, which is not one of this block's "
                             f"U columns {u_names}: a hinge is a setpoint.")
-        if not isinstance(entry, dict) or set(entry) != {"target", "map"}:
-            problems.append(f"`inputs[{column!r}]` must be {{target, map}}; got {entry!r}.")
+        if (not isinstance(entry, dict) or set(entry) - {"keep"} != {"target", "map"}
+                or not isinstance(entry.get("keep", False), bool)):
+            problems.append(f"`inputs[{column!r}]` needs target, map and optional boolean keep; got {entry!r}.")
             continue
         if entry["map"] not in MAP_SIGNS:
             problems.append(f"`inputs[{column!r}]` has map {entry['map']!r}; expected one of "
                             f"{list(MAP_SIGNS)}.")
-        if entry["target"] not in y_names:
-            problems.append(f"`inputs[{column!r}]` targets {entry['target']!r}, which is not "
-                            f"one of this block's own Y channels {y_names}. To see another "
-                            "block's, use `reads`.")
-        if len(y_names) != 1:
-            problems.append(f"`inputs[{column!r}]` is a hinge, so this block must have exactly "
-                            f"one Y channel; it has {y_names}.")
+        if entry["target"] not in y_names + spec.get("reads", []):
+            problems.append(f"`inputs[{column!r}]` targets {entry['target']!r}, which must "
+                            "be a Y output or a current-row `reads` column.")
 
     if problems:
         raise ValueError(
@@ -473,9 +469,7 @@ def run_order(blocks: list[Block]) -> list[Block]:
 
 
 def _check_one_hinge_per_column(blocks: list[Block]) -> None:
-    """A hinge rewrites its column once, for every block that sees it, so a shared column
-    declared by two blocks can only mean one of them, and which one would be decided by
-    dict order, silently."""
+    """One target per command, including for physics diagnostics."""
     declared_by: dict[str, list[str]] = {}
     for block in blocks:
         for column in block.inputs:
@@ -484,7 +478,6 @@ def _check_one_hinge_per_column(blocks: list[Block]) -> None:
     if clashes:
         raise ValueError(
             f"block_mapping: U column(s) declared a hinge by more than one block: "
-            f"{clashes}. A hinge rewrites its column once, against one target, for every "
-            "block that sees it; declare it in one block only."
+            f"{clashes}. Declare one hinge per command."
         )
 

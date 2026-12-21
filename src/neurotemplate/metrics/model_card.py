@@ -341,6 +341,10 @@ def _architecture_section(arch: dict) -> str:
         f"- Past: {_past_line(arch['past'])}",
     ]
     lines += _stack_lines(arch)
+    for name, block in arch["blocks"].items():
+        if "u_width" in block:
+            lines.append(f"- {name} input width per row {block['input_width']} "
+                         f"(including {block['u_width']} command and hinge features)")
     for column, entry in (arch.get("hinges") or {}).items():
         lines.append(f"- setpoint hinge {column}: {entry['map']} against {entry['target']}, "
                      f"scale {entry['scale']:.3g}")

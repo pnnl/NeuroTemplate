@@ -39,6 +39,7 @@ Training windows start at any row of the records (`common.sampler`).
 """
 
 import warnings
+from dataclasses import replace
 
 import torch
 import torch.nn as nn
@@ -397,6 +398,9 @@ def describe_dynamics(dyn_sys: SystemPreview, cfg: ModelingConfig) -> dict:
             # What it reads, which for a thermal block is not what `past` declares.
             info["lags"] = dict(zip(spec.y_in_names + spec.u_names + spec.d_names,
                                     lags[0] + lags[1] + lags[2]))
+            if any(entry.get("keep") for entry in spec.inputs.values()):
+                info["input_width"] = spec.ny_in + spec.nu + spec.nd
+                info["u_width"] = spec.nu
             blocks[spec.name] = info
         families = sorted({info["model"] for info in blocks.values()})
         factory = families[0] if len(families) == 1 else f"mixed ({', '.join(families)})"
@@ -499,6 +503,8 @@ def _refuse_declarations(cfg: ModelingConfig, blocks: list[Block], families: lis
         if family not in FAMILIES:
             problems.append(f"block {block.name!r} asks for model {family!r}; built-in "
                             f"families: {sorted(FAMILIES)}.")
+        if family in THERMAL_FAMILIES and any(e.get("keep") for e in block.inputs.values()):
+            problems.append(f"block {block.name!r}: {family} cannot consume appended hinges.")
         if block.predicts == "increment" and family in THERMAL_FAMILIES:
             problems.append(f"block {block.name!r}: {family} outputs the value itself, so "
                             "`predicts: increment` has no meaning there.")
@@ -548,6 +554,16 @@ def get_dynamics(
     column_lags(cfg, nm_mapping)   # a `past` table names only the model's columns
     declared = cfg.lags_for([c for key in _KEYS for c in nm_mapping[key]])
     _check_hinge_lags(blocks, declared)
+    hinges = _build_hinges(blocks, nm_mapping, norm_stats)
+    if hinges is not None and hinges.appended:
+        # Internal slots reuse their source's name for lag lookup. The
+        # external mapping, scaler and saved command order stay untouched.
+        slots = {c: len(nm_mapping["U"]) + j for j, c in enumerate(hinges.appended)}
+        for i, block in enumerate(blocks):
+            extra = tuple(c for c in block.u_names if c in block.inputs and c in slots)
+            if extra:
+                blocks[i] = replace(block, u_idx=block.u_idx + tuple(slots[c] for c in extra),
+                                    u_names=block.u_names + extra)
     lags = [block_lags(family, block, declared, cfg.history_steps)
             for block, family in zip(blocks, families)]
     # A table says each column on purpose; one time for all is not a claim about each.
@@ -566,7 +582,7 @@ def get_dynamics(
                               and (block.predicts or cfg.predicts) == "increment")
     model = Stepper(core, nm_mapping, norm_stats, cfg.history_steps, residual=flags,
                     head_stack=head_stack,
-                    hinges=_build_hinges(blocks, nm_mapping, norm_stats))
+                    hinges=hinges)
     core.reads_outputs_through(model.residual_mask, model.head_stack)
     return _rollout_system(model, cfg, nm_mapping)
 

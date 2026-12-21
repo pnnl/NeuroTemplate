@@ -1,7 +1,7 @@
 """
 The setpoint hinge: a U column read as the thermostat's clamped error.
 
-Declared per block, in the loss table's words, over the block's own zone:
+Declared per block, in the loss table's words, against an output or a declared read:
 
     "inputs": {
         "Cool SP": {"target": "Zone", "map": "nrelu"},   # relu(zone - setpoint)
@@ -56,15 +56,17 @@ def hinge_scale(column: str, sign: int, setpoint: dict, zone: dict) -> float:
 class Hinges(nn.Module):
     """Every hinge a model declares, over one (Y, U) window pair in normalised units.
 
-    `declared` is `{U column: {"target": Y column, "map": "relu" | "nrelu"}}`. Every other
-    U column passes through, so the column names and the controller's view of U are
-    unchanged: the column just means something different to the model.
+    Replacements retain their original slots. Appended features follow
+    the external commands in declaration order. Only the requesting block
+    selects each added slot.
     """
 
     def __init__(self, declared: dict[str, dict], nm_mapping: dict[str, list[str]],
                  norm_stats: dict[str, dict]):
         super().__init__()
         self.declared = {column: dict(entry) for column, entry in declared.items()}
+        self.appended = [c for c, entry in declared.items() if entry.get("keep")]
+        self.keep = [c in self.appended for c in declared]
         self.pairs = [(nm_mapping["U"].index(column), nm_mapping["Y"].index(entry["target"]))
                       for column, entry in declared.items()]
         self.signs = [MAP_SIGNS[entry["map"]] for entry in declared.values()]
@@ -79,13 +81,17 @@ class Hinges(nn.Module):
             self.register_buffer(name, torch.tensor(values, dtype=torch.float32), persistent=False)
 
     def forward(self, y: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
-        """`[batch, rows, ny], [batch, rows, nu] -> [batch, rows, nu]`: step `t` of U
+        """`[batch, rows, ny], [batch, rows, nu] -> [batch, rows, nu + appended]`: step `t` of U
         pairs with step `t` of Y."""
         out = list(u.unbind(-1))
         for i, ((j, k), sign) in enumerate(zip(self.pairs, self.signs)):
             setpoint = u[..., j] * self.u_stretch[i] + self.u_shift[i]
             zone = y[..., k] * self.z_stretch[i] + self.z_shift[i]
-            out[j] = soft_clamp_min(sign * (setpoint - zone)) / self.scale[i]
+            error = soft_clamp_min(sign * (setpoint - zone)) / self.scale[i]
+            if self.keep[i]:
+                out.append(error)
+            else:
+                out[j] = error
         return torch.stack(out, dim=-1)
 
     def describe(self) -> dict[str, dict]:
