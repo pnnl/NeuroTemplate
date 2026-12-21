@@ -38,11 +38,12 @@ a worker count.
 
 ## Known inputs in one NSSM rollout
 
-Run each mode in a fresh interpreter.
+The library automatically batches eligible open-loop inputs. The benchmark
+uses a test-only reference loop for comparison. Run each in a fresh interpreter.
 
 ```sh
+PYTHONPATH=tests uv run --extra dev python benchmarks/rollout.py --reference
 PYTHONPATH=tests uv run --extra dev python benchmarks/rollout.py
-PYTHONPATH=tests uv run --extra dev python benchmarks/rollout.py --batch
 ```
 
 The fixture uses seed 7, batch size 32, a five-minute cadence, two hidden layers
@@ -63,5 +64,5 @@ for stepwise execution and 359.8 MiB for batched execution.
 1e-5, and weights after one Adam update with absolute tolerance 1e-6 and
 relative tolerance 1e-5. It also verifies an ONNX package. These checks use
 a trained reference model. Changing the matrix batch size can alter rounding,
-which unstable recurrent systems can amplify. The optimization stays opt-in.
+which unstable recurrent systems can amplify. The library falls back to the ordinary loop when inputs depend on predictions.
 Linear models retain the existing behavior pending separate measurements.

@@ -47,8 +47,9 @@ nt control batch --configs comfort economic --seeds 0,1,2 --workers 4
 
 Each combination of config and seed gets an independent MLflow run, checkpoint,
 reportcard and log. The first command runs nine fits, up to four at once.
-Each training process uses one Torch CPU thread. The worker limit defaults to one. Use `-1` for a random seed. Duplicate seeds
-within a config are rejected. Use a Python main guard in scripts.
+Each training process uses one Torch CPU thread. The worker limit defaults
+to one. Use `-1` for a random seed. Duplicate seeds within a config are
+rejected. Use a Python main guard in scripts.
 
 The output directory must be new and defaults to `batch-<random id>`.
 The batch updates `summary.json` as runs finish. A failed run leaves unrelated
@@ -63,9 +64,8 @@ Only successful runs with finite values contribute. Incomplete groups show
 the number of completed runs out of the requested total. A null unit means
 the metric has no registered unit.
 
-For open-loop `nssm` training, `--set batch_known_inputs=true` computes the
-command and disturbance networks across time before predicting outputs.
-This is independent of worker count. It defaults to false. Feedback,
-predicted-output hinges, upstream-driven blocks, custom networks and other
-model families keep the ordinary rollout. See the
+Open-loop `nssm` training automatically evaluates the command and disturbance
+networks across time before predicting outputs, independent of worker count.
+Feedback, predicted-output hinges, upstream-driven blocks, custom networks and
+other model families keep the ordinary rollout. See the
 [CPU measurements](src/neurotemplate/docs/cpu-throughput.md) for limitations.

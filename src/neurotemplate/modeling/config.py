@@ -141,8 +141,6 @@ class ModelingConfig(TimedWindows):
     seed: int = -1
     # cpu, cuda or mps. null: cuda if available, else cpu.
     device: Optional[str] = None
-    # Open-loop NSSM only. Keep ordinary stepwise arithmetic by default.
-    batch_known_inputs: bool = False
 
     # ---- LOGGING -------------------------------------------------------------
     savedir: str = field(default_factory=default_savedir)
@@ -168,8 +166,6 @@ class ModelingConfig(TimedWindows):
     synth_n_plot: int = 4
 
     def validate(self) -> None:
-        if type(self.batch_known_inputs) is not bool:
-            raise ValueError("batch_known_inputs must be true or false")
         for name in [
             "batch_size", "log2_hidden_size", "num_layers",
         ]:

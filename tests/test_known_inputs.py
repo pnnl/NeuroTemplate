@@ -12,6 +12,7 @@ from neurotemplate.modeling.contract import contract_model
 from neurotemplate.modeling.dynamics import get_dynamics
 from neurotemplate.modeling.experiment import fit_dynamics, set_seeds
 from neurotemplate.modeling.known_inputs import prepare_steps
+from neurotemplate.nm.system import SystemPreview
 from model_fixtures import NM_MAPPING, synthetic_df, model_cfg, trainable_cfg, unit_stats
 
 
@@ -19,7 +20,7 @@ from model_fixtures import NM_MAPPING, synthetic_df, model_cfg, trainable_cfg, u
 def trained(tmp_path_factory):
     cfg = trainable_cfg(tmp_path_factory.mktemp("fit"), NM_MAPPING, model="nssm",
                         predicts="value", horizon="1h", batch_size=32, iters=10,
-                        num_layers=2, log2_hidden_size=5, batch_known_inputs=True)
+                        num_layers=2, log2_hidden_size=5)
     set_seeds(cfg.seed)
     df = synthetic_df(400)
     stats = compute_norm_stats(df, norm_type=cfg.norm_type)
@@ -29,11 +30,10 @@ def trained(tmp_path_factory):
 
 def _update(system, data, batched):
     system = deepcopy(system)
-    system.batch_known_inputs = batched
     inputs = {key: tensor.clone().requires_grad_() for key, tensor in data.items()}
     optimizer = torch.optim.Adam(system.parameters(), lr=1e-3)
     optimizer.zero_grad(set_to_none=True)
-    output = system(inputs)
+    output = system(inputs) if batched else SystemPreview.forward(system, inputs)
     output["yn"].square().mean().backward()
     gradients = {name: t.grad for name, t in system.named_parameters()}
     gradients.update({key: inputs[key].grad for key in ("yn", "U", "D")})
@@ -72,7 +72,7 @@ def test_export_trained_nssm(trained, tmp_path):
 
 def test_multiblock_unequal_histories_and_fallbacks():
     nm = {"Y": ["a", "b"], "U": ["x", "y"], "D": ["d"], "t": ["sec_elapsed"]}
-    cfg = model_cfg(model="nssm", batch_known_inputs=True, predicts="value",
+    cfg = model_cfg(model="nssm", predicts="value",
                     past={"a": "5m", "b": "10m", "x": "5m", "y": 0, "d": "10m"})
     spec = {"second": {"Y": ["b"], "U": ["y"], "D": []},
             "first": {"Y": ["a"], "U": ["x"]}}
@@ -81,8 +81,7 @@ def test_multiblock_unequal_histories_and_fallbacks():
     data["yn"] = data["Y"][:, :3]
     assert prepare_steps(system, data, 10) is not None
     out = system(data)
-    system.batch_known_inputs = False
-    torch.testing.assert_close(out, system(data), atol=1e-5, rtol=0)
+    torch.testing.assert_close(out, SystemPreview.forward(system, data), atol=1e-5, rtol=0)
     system.output_keys.append("U")
     assert prepare_steps(system, data, 10) is None
     system.output_keys.remove("U")
@@ -92,17 +91,27 @@ def test_multiblock_unequal_histories_and_fallbacks():
     hinged = get_dynamics(cfg, nm, unit_stats(nm), block_spec=spec)
     assert prepare_steps(hinged, data, 10) is None
     out = hinged(data)
-    hinged.batch_known_inputs = False
-    torch.testing.assert_close(out, hinged(data), atol=0, rtol=0)
+    torch.testing.assert_close(out, SystemPreview.forward(hinged, data), atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("model", ["lssm", "gru", "mlp"])
 def test_other_families_retain_stepwise_execution(model):
-    cfg = model_cfg(model=model, batch_known_inputs=True, past="10m")
+    cfg = model_cfg(model=model, past="10m")
     system = get_dynamics(cfg, NM_MAPPING, unit_stats(NM_MAPPING))
     data = {key: torch.rand(4, 12, 1) for key in ("Y", "U", "D")}
     data["yn"] = data["Y"][:, :3]
     assert prepare_steps(system, data, 10) is None
     out = system(data)
-    system.batch_known_inputs = False
-    torch.testing.assert_close(out, system(data), atol=0, rtol=0)
+    torch.testing.assert_close(out, SystemPreview.forward(system, data), atol=0, rtol=0)
+
+
+def test_plain_nssm_batches_input_networks_automatically(trained, monkeypatch):
+    from unittest.mock import Mock
+    _, system, _ = trained
+    core = contract_model(system).core.cores[0]
+    for net in core.maps:
+        monkeypatch.setattr(net, "forward", Mock(wraps=net.forward))
+    data = {key: torch.rand(2, 15, 1) for key in ("Y", "U", "D")}
+    data["yn"] = data["Y"][:, :4]
+    system(data)
+    assert [net.forward.call_count for net in core.maps] == [12, 1, 1]

@@ -90,7 +90,8 @@ def test_retired_execution_fields_only_ignored_when_loading_saved_runs(monkeypat
     from neurotemplate.modeling import load
     from neurotemplate.modeling.config import ModelingConfig
 
-    old = {"seed": 17, "ensemble_seeds": 4, "ensemble_workers": 2, "threads": 8}
+    old = {"seed": 17, "ensemble_seeds": 4, "ensemble_workers": 2, "threads": 8,
+           "batch_known_inputs": False}
     monkeypatch.setattr(load, "_load_run_params", lambda run_id: old.copy())
     assert load.config_from_run_params("old").seed == 17
     with pytest.raises(ConfigError, match="Unknown config key"):
