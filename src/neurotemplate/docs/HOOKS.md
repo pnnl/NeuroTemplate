@@ -322,6 +322,13 @@ histories. Declaring a sign on any of these is an error. Replace the old
 heater command example only if the measured input really is delivered
 heat. Evaluate local command effects with response probes instead.
 
+When evaluating an old run, `nt model load` reports an incompatible
+penalty as unavailable and still writes the forecast scores and report.
+The switch to uniform physical sampling makes `grad_penalty_raw` values
+incomparable with earlier runs. The zero-gradient shares in
+`command_sensitivity.json` can also change because they now use evaluation
+mode and evenly spaced windows including the tail.
+
 ```python
 import json
 
