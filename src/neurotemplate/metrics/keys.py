@@ -1,6 +1,7 @@
 """Allocate complete tracking keys before inserting any channel values."""
 from collections import Counter
 
+from neurotemplate.common.data_utils import parse_column_unit
 from neurotemplate.metrics.rollout import metric_key
 
 
@@ -11,6 +12,8 @@ class MetricLog:
     def add(self, prefix, label, role, suffix, value, units, *, scenario=None):
         raw = label if scenario is None else f"{scenario} | {label}"
         key = prefix + (metric_key(raw) or "unnamed") + suffix
+        if units == "physical":
+            units = parse_column_unit(label) or "physical (unspecified)"
         info = dict(label=label, role=role, units=units, scenario=scenario,
                     statistic=prefix + suffix)
         self.rows.append((key, info, value))

@@ -244,3 +244,28 @@ def test_every_path_refuses_data_on_another_timestep(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match=wrong):
         export_cli.policy_main()
     assert not out.exists()
+
+
+def test_compare_trained_runs_without_original_csv(tmp_path, monkeypatch):
+    from neurotemplate.modeling.cli.compare import publish
+    from neurotemplate.modeling.load import resolve_artifacts_dir
+
+    monkeypatch.chdir(tmp_path)
+    first, _, path = _surrogate_then_policy(tmp_path, "mlp", FIXTURES / "nt_model.py")
+    # The control fixture rewrites plant.csv with extra reference columns.
+    make_raw_df(160).drop(columns="sec_elapsed").rename_axis("timestamp").to_csv(path)
+    write_data_file(tmp_path, path)
+    cfg = load_config(tmp_path / "modeling.yaml", ModelingConfig, {
+        "iters": 2, "location": mlflow.get_tracking_uri(), "spinup": "30m",
+        "savedir": str(tmp_path / "second"),
+    })
+    second = train_model(cfg, config_path=str(tmp_path / "modeling.yaml"))
+    path.rename(tmp_path / "moved.csv")
+    ids = [first.run_id, second.run_id]
+    run = publish(ids, horizon="1h")
+    folder = resolve_artifacts_dir(None, run) / "comparison"
+    manifest = json.loads((folder / "data/manifest.json").read_text())
+    assert manifest["runs"] == ids
+    assert manifest["windows"][0]["origin"] == str(make_raw_df().index[5])
+    assert manifest["profiles"][1]["spinup"] == 6
+    assert (folder / "data/forecasts.csv").is_file()
