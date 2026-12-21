@@ -44,7 +44,7 @@ def test_monotone_ramp_is_flagged_despite_small_rmse():
     ramp_rmse = (ramp - true).pow(2).mean().sqrt()
     assert ramp_rmse < 2.0, "ramp should look acceptable to RMSE"
 
-    s = rollout_stability(ramp, true, ["zone"])[0]
+    s = rollout_stability(ramp, true, ["zone"], 300.)[0]
     assert s.pred_rise_fraction == pytest.approx(1.0)
     assert s.true_rise_fraction < 0.6
     assert s.rise_excess > 0.25, "a ramp must exceed the reportcard warn line"
@@ -59,7 +59,7 @@ def test_monotone_truth_is_not_flagged():
     """
     true = torch.linspace(0.0, 1000.0, 80).reshape(1, 80, 1)
     pred = true + 3.0  # biased but the same shape
-    s = rollout_stability(pred, true, ["energy"])[0]
+    s = rollout_stability(pred, true, ["energy"], 300.)[0]
     assert s.pred_rise_fraction == pytest.approx(1.0)
     assert s.true_rise_fraction == pytest.approx(1.0)
     assert s.rise_excess == pytest.approx(0.0)
@@ -69,7 +69,7 @@ def test_monotone_truth_is_not_flagged():
 def test_a_prediction_that_stops_moving_is_flagged():
     """The other degenerate mode, and the one that reads as rise fraction 0
     rather than 1: a model that has stopped responding at all."""
-    s = rollout_stability(torch.full((1, 100, 1), 24.0), _cycle(), ["zone"])[0]
+    s = rollout_stability(torch.full((1, 100, 1), 24.0), _cycle(), ["zone"], 300.)[0]
     assert s.pred_rise_fraction == pytest.approx(0.0)
     assert s.rise_excess > 0.25
     assert s.looks_like_ramp()
@@ -98,7 +98,7 @@ def test_averaged_over_windows_not_pooled():
     true = torch.cat([good, good], dim=0)
     pred = torch.cat([good, ramp], dim=0)
 
-    s = rollout_stability(pred, true, ["zone"])[0]
+    s = rollout_stability(pred, true, ["zone"], 300.)[0]
     good_rise = float((good.diff(dim=1) > 0).float().mean())
     assert s.pred_rise_fraction == pytest.approx((good_rise + 1.0) / 2, abs=1e-5)
 

@@ -166,7 +166,7 @@ def rollout_stability(
     y_pred: torch.Tensor,
     y_true: torch.Tensor,
     channel_names: list[str],
-    step_s: float = 3600.,
+    step_s: float,
 ) -> list[RolloutStability]:
     """Per-channel rollout shape diagnostics. Same tensor contract as
     `per_channel_metrics`: [batch, time, ny] in physical units.
