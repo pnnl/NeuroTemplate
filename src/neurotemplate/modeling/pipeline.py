@@ -53,6 +53,7 @@ from neurotemplate.metrics.keys import MetricLog
 from neurotemplate.metrics.rollout import (
     ChannelMetrics,
     RolloutStability,
+    error_slopes,
     metrics_to_dict,
     per_channel_metrics,
     rollout_stability,
@@ -206,6 +207,23 @@ class TrainedModel:
 
 
 # ── Test eval + plotting (one operation) ────────────────────────
+
+
+@torch.no_grad()
+def calibrate_trends(cfg, dyn_sys, dev_dfs, nm_mapping, freq_s, stability):
+    """Use only development windows on the test grid for each channel's limit."""
+    h = cfg.history_steps
+    steps = h + cfg.test_horizon_steps
+    frames = [df for df in dev_dfs if len(df) >= steps]
+    if not frames or not stability:
+        return
+    data = get_sw_dict_multi(frames, cfg, nm_mapping, steps, cfg.test_stride_steps)
+    data.pop("source_idx")
+    out = dyn_sys(data)
+    slopes = error_slopes(out["yn"][:, h:-1], out["Y"][:, h:], freq_s)
+    for channel, limit in zip(stability, slopes.abs().amax(0).tolist()):
+        if math.isfinite(limit):
+            channel.dev_trend_limit = limit
 
 
 @beartype
@@ -754,6 +772,7 @@ def train_and_evaluate(
         plot_run_dir=plot_run_dir, logger=logger,
         grad_masks=grad_masks,
     )
+    calibrate_trends(cfg, dyn_sys, dev_dfs, nm_mapping, freq_s, test_results.stability)
     log_test_results(logger, test_results, nm_mapping)
 
     ensemble = None

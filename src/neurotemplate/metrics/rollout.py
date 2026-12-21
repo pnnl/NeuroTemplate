@@ -79,6 +79,11 @@ class RolloutStability:
     pred_drift: float
     true_drift: float
     error_trend_per_hour: float
+    dev_trend_limit: float | None = None
+
+    @property
+    def exceeds_dev_trend(self) -> bool:
+        return self.dev_trend_limit is not None and abs(self.error_trend_per_hour) > self.dev_trend_limit
 
     @property
     def rise_excess(self) -> float:
@@ -161,6 +166,14 @@ def per_channel_metrics(
     return results
 
 
+def error_slopes(pred, true, step_s):
+    """Least-squares error slope per window and output, in physical units/hour."""
+    hours = torch.arange(pred.shape[1], dtype=torch.float64, device="cpu") * (step_s / 3600.)
+    hours -= hours.mean()
+    error = pred.cpu().double() - true.cpu().double()
+    return (error * hours[None, :, None]).sum(1) / hours.square().sum()
+
+
 @beartype
 def rollout_stability(
     y_pred: torch.Tensor,
@@ -184,9 +197,7 @@ def rollout_stability(
     pred = y_pred.detach().cpu()
     true = y_true.detach().cpu()
 
-    hours = torch.arange(pred.shape[1], dtype=torch.float64) * (step_s / 3600.)
-    hours -= hours.mean()
-    slopes = ((pred.double() - true.double()) * hours[None, :, None]).sum(1) / hours.square().sum()
+    slopes = error_slopes(pred, true, step_s)
 
     def rise(x: torch.Tensor) -> float:
         """Mean over windows of the fraction of increasing steps."""
@@ -220,6 +231,8 @@ def stability_to_dict(stability: list[RolloutStability]) -> dict:
             "pred_drift": s.pred_drift,
             "true_drift": s.true_drift,
             "error_trend_per_hour": s.error_trend_per_hour,
+            "dev_trend_limit": s.dev_trend_limit,
+            "exceeds_dev_trend": s.exceeds_dev_trend if s.dev_trend_limit is not None else None,
             "looks_like_ramp": s.looks_like_ramp(),
         }
         for s in stability

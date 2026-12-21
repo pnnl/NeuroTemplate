@@ -356,7 +356,11 @@ threshold.
 - **Rollout** flags channels that ramp while the observations do not.
   The stability artifact includes descriptive endpoint movement and the
   signed slope of prediction minus observation in channel units per hour.
-  There is no ratio warning when a periodic signal returns to its start.
+  Training flags mean signed error slopes whose magnitude exceeds the
+  largest absolute slope on any complete development window of the same
+  duration and stride. This empirical range depends on the development
+  record. Without matching development windows the limit is unavailable.
+  Standalone rescoring reports descriptive slopes without fitting a limit.
 
 Test error is measured on the excitation in your data, which is rarely
 where a controller will drive the plant. The rollout and physics sections

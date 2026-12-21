@@ -113,3 +113,30 @@ def test_signed_hourly_trend_and_noise():
         noise = torch.randn(truth.shape, generator=torch.Generator().manual_seed(seed))
         s, = rollout_stability(truth + .3 * truth.std() * noise, truth, ["zone"], 300.)
         assert not s.looks_like_ramp()
+
+
+def test_cycling_error_ramp_crosses_dev_envelope():
+    from types import SimpleNamespace
+    import pandas as pd
+    from neurotemplate.metrics.model_card import _flagged, _rollout_section
+    from neurotemplate.modeling.pipeline import calibrate_trends
+
+    truth = _cycle(24).double()
+    hours = torch.arange(24, dtype=torch.float64).reshape(1, -1, 1) / 12
+    stability = rollout_stability(truth - .5 * hours, truth, ["zone"], 300.)
+    s, = stability
+    assert not s.looks_like_ramp()
+    cfg = SimpleNamespace(history_steps=1, test_horizon_steps=24, test_stride_steps=24,
+                          device=torch.device("cpu"))
+    frame = pd.DataFrame({"zone": [0.] * 49, "seconds": range(49)})
+    mapping = {"Y": ["zone"], "U": [], "D": [], "t": ["seconds"]}
+
+    def dev(data):
+        prediction = torch.zeros(2, 26, 1)
+        prediction[:, 1:-1] = torch.tensor([.1, -.2]).reshape(-1, 1, 1) * hours
+        return {"yn": prediction, "Y": data["Y"]}
+
+    calibrate_trends(cfg, dev, [frame], mapping, 300., stability)
+    assert s.dev_trend_limit == pytest.approx(.2)
+    assert s.exceeds_dev_trend
+    assert "dev limit ±0.2" in _rollout_section(_flagged(stability), "2h")
