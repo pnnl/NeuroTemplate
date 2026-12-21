@@ -135,7 +135,7 @@ def test_interruption_joins_workers_and_preserves_completed_jobs(tmp_path, monke
 def test_expansion_and_overlap(tmp_path, capsys):
     from neurotemplate.batch import _expand
     cfg = ModelingConfig(ensemble_seeds=8, seed=10)
-    jobs, _ = _expand([("a", cfg), ("a", replace(cfg, seed=17))], tmp_path)
+    jobs, _ = _expand([("a", cfg), ("a", replace(cfg, seed=17))], tmp_path, 4)
     assert len(jobs) == 16
     assert "overlapping seed 17" in capsys.readouterr().out
 
@@ -215,3 +215,34 @@ def block_mapping(mapping, cfg):
     assert [r["status"] for r in runs] == ["complete", "failed", "complete"]
     assert runs[0]["spread"]["n_seeds"] == 2
     assert "code 17" in runs[1]["error"]
+
+
+def test_automatic_thread_budget(tmp_path, monkeypatch):
+    from neurotemplate.batch import _expand
+    monkeypatch.setattr("os.cpu_count", lambda: 12)
+    cfg = ModelingConfig(threads=None, ensemble_seeds=3)
+    jobs, runs = _expand([("a", cfg), ("b", replace(cfg, threads=2))], tmp_path, 4)
+    assert [j.cfg.threads for j in jobs] == [3, 3, 3, 2, 2, 2]
+    assert [r["threads"] for r in runs] == [3, 2]
+    jobs, _ = _expand([("a", cfg)], tmp_path, 24)
+    assert jobs[0].cfg.threads == 1
+
+
+def test_primary_failure_cancels_pending_members(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from neurotemplate.modeling import train
+    monkeypatch.chdir(tmp_path)
+    model, _ = configs(tmp_path)
+    executor = Mock()
+    monkeypatch.setattr(train, "ProcessPoolExecutor", executor)
+    monkeypatch.setattr(train, "train_and_evaluate", Mock(side_effect=ValueError("primary")))
+    monkeypatch.setattr("os.cpu_count", lambda: 4)
+    threads = Mock()
+    monkeypatch.setattr(train, "set_threads", threads)
+    with pytest.raises(ValueError, match="primary"):
+        train.train_model(replace(model, threads=None, ensemble_seeds=5, ensemble_workers=2))
+    threads.assert_called_once_with(2)
+    pool = executor.return_value
+    assert pool.submit.call_count == 4
+    assert all(call.args[1].threads == 2 for call in pool.submit.call_args_list)
+    pool.shutdown.assert_called_once_with(wait=True, cancel_futures=True)

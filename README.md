@@ -50,7 +50,10 @@ The last command fits eight members, up to four at once. A batch uses a single
 `--workers` limit across all configs, seeds and members, overriding individual
 `ensemble_workers` budgets. Both limits default to one. Parallel jobs require
 CPU. Each process uses one Torch thread by default (`--set threads=2` changes
-it). Use a Python main guard when launching processes from scripts.
+it). With `threads: null`, a batch divides the CPU count by the worker limit,
+rounded down to at least one thread per process. A standalone parallel ensemble
+uses the smaller of the worker limit and the member count as the divisor.
+Use a Python main guard when launching processes from scripts.
 
 The batch prints the expanded seeds before launch. Each base seed owns one
 tracking run, checkpoint and report. Additional members use consecutive seeds
@@ -59,7 +62,7 @@ Overlapping seeds for the same config produce a warning.
 
 The output directory must be new and defaults to `batch-<random id>`.
 It holds one log per fit and an updated `summary.json` with run IDs, seeds,
-timings, metrics, units and failures. A failed member fails its ensemble.
+timings, metrics, units and failures. A null unit means it was unspecified. A failed member fails its ensemble.
 Other jobs continue and the batch exits unsuccessfully. Ctrl-C stops the pool
 and records unfinished jobs. Startup and tracking costs can outweigh parallel
 speedups for short fits. Measure with `benchmarks/cpu_batch.py`.

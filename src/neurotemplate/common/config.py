@@ -5,6 +5,7 @@ import argparse
 import copy
 import json
 import math
+import os
 import re
 import uuid
 from dataclasses import MISSING, fields, is_dataclass
@@ -261,6 +262,13 @@ def config_line(cli: argparse.Namespace) -> str:
     """Which config a command ran, and the `--set` overrides on top of it."""
     overrides = f" with {', '.join(cli.set)}" if cli.set else ""
     return f"Config: {cli.config}{overrides}"
+
+
+def worker_threads(threads: Optional[int], workers: int) -> int:
+    """Share the automatic CPU allocation across simultaneous fits."""
+    if threads is not None:
+        return threads
+    return max(1, (os.cpu_count() or 1) // workers)
 
 
 def default_savedir(prefix: str = "temp") -> str:

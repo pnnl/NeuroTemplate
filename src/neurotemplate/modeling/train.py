@@ -26,6 +26,7 @@ from typing import Optional
 from neurotemplate._typing import beartype
 
 from neurotemplate.metrics.run_summary import write_run_summary
+from neurotemplate.common.config import worker_threads
 from neurotemplate.common.tracking import tracked_run
 from neurotemplate.hooks import MODELING_SNAPSHOT, load_modeling_hooks, snapshot_hooks
 from neurotemplate.modeling.config import ModelingConfig
@@ -67,17 +68,19 @@ def train_model(cfg: ModelingConfig,
     """
     cfg = deepcopy(cfg)
     cfg.validate()
-    parallel = deferred_report is None and cfg.ensemble_workers > 1 and cfg.ensemble_seeds > 1
+    workers = min(cfg.ensemble_workers, cfg.ensemble_seeds)
+    parallel = deferred_report is None and workers > 1
     if parallel:
         if cfg.device is not None and str(cfg.device) != "cpu":
             raise ValueError("Parallel ensembles require device=cpu")
         cfg.device = "cpu"
+        cfg.threads = worker_threads(cfg.threads, workers)
     cfg.device = resolve_device(cfg.device)
     set_threads(cfg.threads)
     cfg.seed = set_seeds(cfg.seed)
     if parallel and cfg.progress != "silent":
         print(f"Ensemble seeds {list(range(cfg.seed, cfg.seed + cfg.ensemble_seeds))}, "
-              f"up to {cfg.ensemble_workers} CPU workers")
+              f"up to {workers} CPU workers, {cfg.threads} threads each")
     hooks = load_modeling_hooks(cfg)
 
     original = deepcopy(cfg) if parallel else None
@@ -96,9 +99,8 @@ def train_model(cfg: ModelingConfig,
         futures = None
         if parallel:
             # The calling process fits the primary and counts against the cap.
-            slots = min(cfg.ensemble_seeds, cfg.ensemble_workers) - 1
-            pool = stack.enter_context(ProcessPoolExecutor(
-                slots, mp_context=multiprocessing.get_context("spawn")))
+            pool = ProcessPoolExecutor(workers - 1, mp_context=multiprocessing.get_context("spawn"))
+            stack.callback(pool.shutdown, wait=True, cancel_futures=True)
             futures = [pool.submit(train_member, original, i)
                        for i in range(1, cfg.ensemble_seeds)]
         if on_start is not None:
