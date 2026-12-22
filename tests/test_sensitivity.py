@@ -73,7 +73,7 @@ def test_inactive_hinge_has_a_training_gradient_but_no_numerical_response():
     stats = unit_stats(mapping)
     stats["room"].update(min=20, max=26)
     stats["sp"].update(min=20, max=26)
-    hinge = Hinges({"sp": {"map": "nrelu", "target": "room"}}, mapping, stats)
+    hinge = Hinges({"sp": {"map": "nrelu", "minus": "room"}}, mapping, stats)
     model = Stepper(Cooling(), mapping, stats, 1, hinges=hinge)
     system = SimpleNamespace(nodes=[SimpleNamespace(callable=SimpleNamespace(
         model=model, history_steps=1))])

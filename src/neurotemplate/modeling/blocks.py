@@ -59,13 +59,13 @@ The setpoint hinge
 ==================
 
     "inputs": {
-        "Cool SP [°C]": {"target": "Zone Temp [°C]", "map": "nrelu"},
+        "Cool SP [°C]": {"minus": "Zone Temp [°C]", "map": "nrelu"},
     }
 
 The setpoint reaches the family as `relu(zone − setpoint)` (`nrelu`, cooling) or
 `relu(setpoint − zone)` (`relu`, heating), against its own Y or a current-row `reads`
-channel. With `keep: true` the block receives the raw command and the hinge.
-The default still replaces the input for every consumer.
+channel. With `replace: false` the block receives the raw command and the hinge.
+By default only the declaring block replaces the input.
 
 Nothing is inferred: a dataset whose actuator is metered power rather than a setpoint
 never writes one.
@@ -146,7 +146,7 @@ class Block:
     #: nm_mapping.
     u_names: tuple[str, ...] = ()
     d_names: tuple[str, ...] = ()
-    #: `{U column: {"target": Y column, "map": "relu" | "nrelu"}}`, the block's setpoint
+    #: `{U column: {"minus": Y column, "map": "relu" | "nrelu"}}`, the block's setpoint
     #: hinges, validated by `build_blocks`. Empty means every column is an ordinary input.
     inputs: dict[str, dict] = field(default_factory=dict)
     ambient: Optional[str] = None
@@ -253,15 +253,21 @@ def _resolve_inputs(spec: dict, block: str, y_names: list[str],
         if column not in u_names:
             problems.append(f"`inputs` names {column!r}, which is not one of this block's "
                             f"U columns {u_names}: a hinge is a setpoint.")
-        if (not isinstance(entry, dict) or set(entry) - {"keep"} != {"target", "map"}
-                or not isinstance(entry.get("keep", False), bool)):
-            problems.append(f"`inputs[{column!r}]` needs target, map and optional boolean keep; got {entry!r}.")
+        if not isinstance(entry, dict) or not (
+            (set(entry) - {"replace", "name"} == {"minus", "map"}
+             and isinstance(entry.get("replace", True), bool)
+             and isinstance(entry.get("name", column), str) and entry.get("name", column).strip())
+            or (set(entry) - {"keep"} == {"target", "map"}
+                and isinstance(entry.get("keep", False), bool))
+        ):
+            problems.append(f"inputs[{column!r}] needs minus, map and optional replace and name; got {entry!r}.")
             continue
         if entry["map"] not in MAP_SIGNS:
             problems.append(f"`inputs[{column!r}]` has map {entry['map']!r}; expected one of "
                             f"{list(MAP_SIGNS)}.")
-        if entry["target"] not in y_names + spec.get("reads", []):
-            problems.append(f"`inputs[{column!r}]` targets {entry['target']!r}, which must "
+        operand = entry.get("minus", entry.get("target"))
+        if operand not in y_names + spec.get("reads", []):
+            problems.append(f"`inputs[{column!r}]` subtracts {operand!r}, which must "
                             "be a Y output or a current-row `reads` column.")
 
     if problems:
@@ -301,7 +307,6 @@ def build_blocks(
         output — reading your own Y is automatic and needs no declaration.
       - an `inputs` or `ambient` declaration is malformed (see the module
         docstring); every problem in a block is listed in one message.
-      - a shared U column is a hinge in more than one block.
       - a block sets a key that is not one of `BLOCK_KEYS`.
     """
     y_cols, u_cols, d_cols = nm_mapping["Y"], nm_mapping["U"], nm_mapping["D"]
@@ -390,7 +395,6 @@ def build_blocks(
             tuple(y_cols[i] for i in sorted(reads_idx)), tuple(spec.get("driven_by", [])),
             spec.get("predicts"),
         ))
-    _check_one_hinge_per_column(blocks)
     return run_order(blocks)
 
 
@@ -466,18 +470,3 @@ def run_order(blocks: list[Block]) -> list[Block]:
         ordered.append(ready)
         remaining.remove(ready)
     return ordered
-
-
-def _check_one_hinge_per_column(blocks: list[Block]) -> None:
-    """One target per command, including for physics diagnostics."""
-    declared_by: dict[str, list[str]] = {}
-    for block in blocks:
-        for column in block.inputs:
-            declared_by.setdefault(column, []).append(block.name)
-    clashes = {column: names for column, names in declared_by.items() if len(names) > 1}
-    if clashes:
-        raise ValueError(
-            f"block_mapping: U column(s) declared a hinge by more than one block: "
-            f"{clashes}. Declare one hinge per command."
-        )
-

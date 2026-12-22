@@ -84,8 +84,6 @@ def build_loss(
     objectives = [ref_loss]
 
     # ── Sampled gradient sign penalty ───────────────────────────────
-    #
-    # Only setpoint context comes from the batch, in physical units.
     if grad_masks and cfg.grad_gain > 0:
         penalty = SampledGradientPenalty(
             model=contract_model(system), nm_mapping=nm_mapping, norm_stats=norm_stats,
@@ -95,13 +93,13 @@ def build_loss(
             cfg=cfg,
         )
 
-        def grad_compute(U):
+        def grad_compute():
             if not system.training:
                 return torch.tensor(0.0, device=cfg.device)
-            return penalty.compute(U)
+            return penalty.compute()
 
         grad_loss = Loss(
-            input_keys=["U"],
+            input_keys=[],
             loss=grad_compute,
             weight=cfg.grad_gain,
             name="grad_penalty",

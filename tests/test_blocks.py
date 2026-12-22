@@ -80,19 +80,6 @@ def test_y_in_idx_puts_own_channels_first_then_reads_sorted():
 
 # ── Declarations: what a column is ───────────────────────────────
 
-def test_a_shared_setpoint_is_a_hinge_in_one_block_only():
-    """Two blocks each pairing the shared column with their own zone would collapse
-    to one hinge, and the other block would read it against the wrong zone."""
-    spec = {
-        "north": {"Y": ["north T"], "U": ["north sp"],
-                  "inputs": {"ahu fan": {"target": "north T", "map": "nrelu"}}},
-        "south": {"Y": ["south T"], "U": ["south sp"],
-                  "inputs": {"ahu fan": {"target": "south T", "map": "nrelu"}}},
-    }
-    with pytest.raises(ValueError, match=r"'ahu fan': \['north', 'south'\]"):
-        build_blocks(MAPPING, spec)
-
-
 def test_a_misspelled_block_key_is_refused_rather_than_ignored():
     """A declaration key changes what the block fits, not its shape, so a
     typo has no other way of showing up."""

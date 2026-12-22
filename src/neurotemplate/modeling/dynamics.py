@@ -54,7 +54,7 @@ from neurotemplate.hooks import load_modeling_hooks
 from neurotemplate.modeling.contract import Windowed, contract_model, stateful_blocks
 from neurotemplate.modeling.families import Mlp, Separable
 from neurotemplate.modeling.heads import HeadStack, RegressionHead
-from neurotemplate.modeling.hinge import Hinges
+from neurotemplate.modeling.hinge import Hinges, hinge_declarations
 from neurotemplate.modeling.bounded import bounded_parameters
 from neurotemplate.modeling.gru import GRUBlock
 from neurotemplate.modeling.rollout import WindowedSystem
@@ -156,7 +156,7 @@ def _check_hinge_lags(blocks: list[Block], history: dict[str, int]) -> None:
     """
     for block in blocks:
         for column, entry in block.inputs.items():
-            target = entry["target"]
+            target = entry.get("minus", entry.get("target"))
             if history[column] > history[target]:
                 raise ValueError(
                     f"past[{column!r}] is {history[column]} steps, deeper than its hinge's "
@@ -398,7 +398,7 @@ def describe_dynamics(dyn_sys: SystemPreview, cfg: ModelingConfig) -> dict:
             # What it reads, which for a thermal block is not what `past` declares.
             info["lags"] = dict(zip(spec.y_in_names + spec.u_names + spec.d_names,
                                     lags[0] + lags[1] + lags[2]))
-            if any(entry.get("keep") for entry in spec.inputs.values()):
+            if spec.inputs:
                 info["input_width"] = spec.ny_in + spec.nu + spec.nd
                 info["u_width"] = spec.nu
             blocks[spec.name] = info
@@ -470,7 +470,7 @@ def _check_value_heads(blocks: list[Block], families: list[str], head_stack: Hea
 def _build_hinges(blocks: list[Block], nm_mapping: dict[str, list[str]],
                   norm_stats: dict) -> Optional[Hinges]:
     """One `Hinges` over every block's declarations, or None."""
-    declared = {column: entry for block in blocks for column, entry in block.inputs.items()}
+    declared = hinge_declarations({b.name: b.inputs for b in blocks}, nm_mapping)
     return Hinges(declared, nm_mapping, norm_stats) if declared else None
 
 
@@ -503,7 +503,7 @@ def _refuse_declarations(cfg: ModelingConfig, blocks: list[Block], families: lis
         if family not in FAMILIES:
             problems.append(f"block {block.name!r} asks for model {family!r}; built-in "
                             f"families: {sorted(FAMILIES)}.")
-        if family in THERMAL_FAMILIES and any(e.get("keep") for e in block.inputs.values()):
+        if family in THERMAL_FAMILIES and any("minus" in e or e.get("keep") for e in block.inputs.values()):
             problems.append(f"block {block.name!r}: {family} cannot consume appended hinges.")
         if block.predicts == "increment" and family in THERMAL_FAMILIES:
             problems.append(f"block {block.name!r}: {family} outputs the value itself, so "
@@ -556,14 +556,22 @@ def get_dynamics(
     _check_hinge_lags(blocks, declared)
     hinges = _build_hinges(blocks, nm_mapping, norm_stats)
     if hinges is not None and hinges.appended:
-        # Internal slots reuse their source's name for lag lookup. The
-        # external mapping, scaler and saved command order stay untouched.
-        slots = {c: len(nm_mapping["U"]) + j for j, c in enumerate(hinges.appended)}
+        # Keep the source name for lag lookup even when a block selects demand.
+        slots = {(hinges.declared[name]["block"], hinges.declared[name]["source"]): j
+                 for j, name in enumerate(hinges.appended, start=len(nm_mapping["U"]))}
         for i, block in enumerate(blocks):
-            extra = tuple(c for c in block.u_names if c in block.inputs and c in slots)
-            if extra:
-                blocks[i] = replace(block, u_idx=block.u_idx + tuple(slots[c] for c in extra),
-                                    u_names=block.u_names + extra)
+            indices, names = list(block.u_idx), list(block.u_names)
+            for j, column in enumerate(block.u_names):
+                slot = slots.get((block.name, column))
+                if slot is None:
+                    continue
+                entry = block.inputs[column]
+                if entry.get("replace", not entry.get("keep", False)):
+                    indices[j] = slot
+                else:
+                    indices.append(slot)
+                    names.append(column)
+            blocks[i] = replace(block, u_idx=tuple(indices), u_names=tuple(names))
     lags = [block_lags(family, block, declared, cfg.history_steps)
             for block, family in zip(blocks, families)]
     # A table says each column on purpose; one time for all is not a claim about each.

@@ -15,8 +15,8 @@ MAPPING = {"Y": ["room", "heat", "power"], "U": ["low", "high", "flow"], "D": ["
 BLOCKS = {
     "zone": {"Y": ["room"]},
     "equipment": {"Y": ["heat", "power"], "reads": ["room"], "inputs": {
-        "low": {"map": "relu", "target": "room", "keep": True},
-        "high": {"map": "nrelu", "target": "room", "keep": True},
+        "low": {"name": "Demand", "map": "relu", "minus": "room", "replace": False},
+        "high": {"map": "nrelu", "minus": "room", "replace": False},
     }},
 }
 
@@ -55,57 +55,66 @@ def test_shared_setpoints_lags_feedback_reset_and_reload(tmp_path):
     torch.testing.assert_close(contract_model(reloaded)(y, u, d), initial)
 
 
-def test_added_slots_have_no_sign_and_require_declared_dependencies():
+def test_independent_hinges_on_shared_command(tmp_path):
+    from neurotemplate.common.data_utils import get_grad_masks
+    from neurotemplate.modeling.hinge import gradient_mapping
+
     cfg = model_cfg(model="mlp")
     stats = unit_stats(MAPPING)
     bad = {**BLOCKS, "equipment": {**BLOCKS["equipment"], "reads": []}}
     with pytest.raises(ValueError, match="reads"):
         get_dynamics(cfg, MAPPING, stats, block_spec=bad)
-    model = contract_model(get_dynamics(cfg, MAPPING, stats, block_spec=BLOCKS))
-    mask = torch.zeros(1, 1, 3, 3)
-    mask[0, 0, 1, 2] = 1
-    penalty = SampledGradientPenalty(model, {"U": mask}, 4, "cpu", cfg, MAPPING, stats)
-    assert torch.isfinite(penalty.compute(torch.zeros(1, 1, 3)))
-    mask[0, 0, 1, 0] = 1
-    with pytest.raises(ValueError, match="Remove setpoint"):
-        SampledGradientPenalty(model, {"U": mask}, 4, "cpu", cfg, MAPPING, stats)
+    blocks = {**BLOCKS, "zone": {"Y": ["room"], "inputs": {
+        "low": {"minus": "room", "map": "nrelu"}}}}
+    model = contract_model(get_dynamics(cfg, MAPPING, stats, block_spec=blocks))
+    received = []
+    for core in model.core.cores:
+        core.register_forward_pre_hook(lambda _, args: received.append(args[1]))
+    model(torch.tensor([[[.95, 0., 0.]]]), torch.tensor([[[.25, .9, 0.]]]), torch.zeros(1, 1, 1))
+    assert received[0][0, -1, 0].item() == pytest.approx(.35)
+    assert received[1][0, -1, 0] == .25
+    assert received[1][0, -1, 3] == 0
+    signs = tmp_path / "signs.json"
+    signs.write_text(json.dumps({"room": {"zone.low": -1}, "heat": {"Demand": 1, "low": 1}}))
+    masks = get_grad_masks(str(signs), gradient_mapping(MAPPING, model.hinges.declared))
+    penalty = SampledGradientPenalty(model, masks, 4, "cpu", cfg, MAPPING, stats)
+    assert penalty.n_constrained == 3
+    class Zone(torch.nn.Module):
+        def forward(self, y, u, d):
+            return 2 * u[:, -1, :1]
+
+    class Equipment(torch.nn.Module):
+        def forward(self, y, u, d):
+            return torch.stack([-3 * u[:, -1, 0] - 4 * u[:, -1, 3], u[:, -1, 4]], dim=1)
+
+    model.core.cores = torch.nn.ModuleList([Zone(), Equipment()])
+    assert penalty.compute().item() == (2 + 3 + 4) / 3
 
 
-def test_training_and_load_use_recorded_setpoint_pairs_in_physical_units(tmp_path):
+def test_training_and_evaluation_share_named_features_and_bounds(tmp_path):
     import pandas as pd
     from model_fixtures import trainable_cfg
+    from neurotemplate.common.data_utils import get_grad_masks
     from neurotemplate.modeling.cli.load import _eval_grad_penalty
     from neurotemplate.modeling.experiment import build_trainer
+    from neurotemplate.modeling.hinge import gradient_mapping, hinge_declarations
 
     mapping = {**MAPPING, "t": ["sec_elapsed"]}
     stats = unit_stats(mapping)
-    stats["room"].update(min=15, max=30, shift=20, stretch=5)
-    stats["low"].update(min=19, max=21, shift=18, stretch=2)
-    stats["high"].update(min=23, max=25, shift=22, stretch=3)
-    frame = pd.DataFrame({"low": [19., 20., 21.] * 20})
-    frame["high"] = frame["low"] + 4
+    frame = pd.DataFrame(0., index=range(60), columns=sum(mapping.values(), []))
     frame["sec_elapsed"] = frame.index * 300.
-    frame["room"] = 22.
-    frame["heat"] = frame["flow"] = frame["out"] = frame["power"] = 0.
-    cfg = trainable_cfg(tmp_path, mapping, grad_gain=1., grad_n_samples=16)
-    masks = {"U": torch.zeros(1, 1, 3, 3)}
-    masks["U"][0, 0, 0, 2] = 1
+    cfg = trainable_cfg(tmp_path, mapping, grad_gain=1., grad_n_samples=16,
+                        grad_bounds={"high": [["low", 1], 3]})
+    signs = tmp_path / "signs.json"
+    signs.write_text(json.dumps({"heat": {"Demand": 1, "low": -1}}))
+    declared = hinge_declarations({"equipment": BLOCKS["equipment"]["inputs"]}, mapping)
+    masks = get_grad_masks(str(signs), gradient_mapping(mapping, declared))
     problem, _, batches, _ = build_trainer(cfg, [frame], [frame], mapping, masks, stats,
                                            block_spec=BLOCKS)
-    system = problem.nodes[0]
-    observed = []
-
-    def check_pairs(hinges, args):
-        if len(args[1]) == cfg.grad_n_samples:
-            sp = args[1][..., :2] * hinges.u_stretch + hinges.u_shift
-            assert set(sp[..., 0].flatten().tolist()) <= {19., 20., 21.}
-            torch.testing.assert_close(sp[..., 1] - sp[..., 0], torch.full_like(sp[..., 0], 4.))
-            observed.append(True)
-
-    contract_model(system).hinges.register_forward_pre_hook(check_pairs)
-    out = problem(next(batches))
-    assert torch.isfinite(out["train_grad_penalty"])
+    batch = next(batches)
+    torch.manual_seed(12)
+    out = problem(batch)
     out["train_loss"].backward()
-    assert len(observed) == 1
-    assert _eval_grad_penalty(system, cfg, masks, mapping, stats, [frame]) >= 0
-    assert len(observed) == 2
+    torch.manual_seed(12)
+    score = _eval_grad_penalty(problem.nodes[0], cfg, masks, mapping, stats)
+    assert score == pytest.approx(out["train_grad_penalty"].item())

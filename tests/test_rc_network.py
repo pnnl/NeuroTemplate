@@ -351,14 +351,12 @@ def test_a_plain_forward_is_a_model_with_the_penalty_and_named_columns():
     cfg = ModelingConfig()
     cfg.steps_per_hour = 12.0
     cfg.past, cfg.spinup = 0, "1h"
-    with pytest.raises(ValueError, match="Remove setpoint"):
-        SampledGradientPenalty(model, masks, 8, "cpu", cfg, mapping, stats)
-    masks = {"D": torch.tensor([[[[1], [0]]]])}
+    masks["D"] = torch.tensor([[[[1], [0]]]])
     penalty = SampledGradientPenalty(model, masks, 8, "cpu", cfg, mapping, stats)
     window = [torch.randn(2, 12, n) for n in (2, 1, 1)]
     model(*window)
     held = model.zone.rollout_state()
-    assert torch.isfinite(penalty.compute(window[1]))
+    assert torch.isfinite(penalty.compute())
     assert model.zone.rollout_state() is held
 
 

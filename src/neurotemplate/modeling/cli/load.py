@@ -9,12 +9,11 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-import torch
-
 from neurotemplate.common.data_utils import get_grad_masks
 from neurotemplate.metrics.rollout import skill
 from neurotemplate.modeling.experiment import set_seeds
-from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty, SetpointSignError
+from neurotemplate.modeling.hinge import gradient_mapping
+from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty
 from neurotemplate.modeling.load import evaluate_trained, load_trained_dynamics
 from neurotemplate.modeling.contract import contract_model
 from neurotemplate.modeling.pipeline import render_reportcard, trained_heads, write_reportcard
@@ -23,7 +22,7 @@ from neurotemplate.hooks import load_modeling_hooks
 from neurotemplate._typing import beartype
 
 
-def _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats, raw_dfs):
+def _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats):
     """Compute the raw (gain=1) gradient sign penalty."""
     penalty = SampledGradientPenalty(
         model=contract_model(dyn_sys), nm_mapping=nm_mapping, norm_stats=norm_stats,
@@ -33,14 +32,7 @@ def _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats, raw_dfs
         cfg=cfg,
     )
 
-    h = cfg.history_steps
-    reference = None
-    if penalty.fixed:
-        windows = [torch.tensor(df[nm_mapping["U"]].to_numpy(), dtype=torch.float32)
-                   .unfold(0, h, h).transpose(1, 2) for df in raw_dfs if len(df) >= h]
-        if windows:
-            reference = torch.cat(windows)
-    return penalty.compute(reference).item()
+    return penalty.compute().item()
 
 
 def _parse_data_arg(raw: str) -> list[str]:
@@ -101,7 +93,9 @@ def main() -> None:
     set_seeds(cfg.seed)
 
     grad_path_for_eval = args.grad_path or cfg.grad_path
-    grad_masks = get_grad_masks(grad_path=grad_path_for_eval, nm_mapping=nm_mapping)
+    hinges = getattr(contract_model(dyn_sys), "hinges", None)
+    sign_mapping = gradient_mapping(nm_mapping, hinges.declared) if hinges else nm_mapping
+    grad_masks = get_grad_masks(grad_path=grad_path_for_eval, nm_mapping=sign_mapping)
 
     # --no_synth → opt out by passing synth_cfg=None;
     # otherwise compute from nt_model, if it says how.
@@ -135,12 +129,8 @@ def main() -> None:
 
     grad_penalty = None
     if grad_masks:
-        try:
-            grad_penalty = _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats, raw_dfs)
-        except SetpointSignError as exc:
-            print(f"\nGrad Penalty (raw): N/A ({exc})")
-        else:
-            print(f"\nGrad Penalty (raw): {grad_penalty:.6f}")
+        grad_penalty = _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats)
+        print(f"\nGrad Penalty (raw): {grad_penalty:.6f}")
     else:
         print("\nGrad Penalty (raw): N/A (no grad_path)")
 

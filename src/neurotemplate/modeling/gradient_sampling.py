@@ -6,9 +6,9 @@ import torch
 import torch.nn as nn
 from torch import relu
 
+from neurotemplate.common.bounds import bound_order, bound_side, validate_bounds
 from neurotemplate.modeling.contract import stateful_blocks
 from neurotemplate.modeling.stepper import Scaler
-from neurotemplate.modeling.thermal import Thermostat
 
 
 class _ContractSigns(nn.Module):
@@ -32,10 +32,6 @@ class _ContractSigns(nn.Module):
         return self.scale.normalize("Y", y_next)
 
 
-class SetpointSignError(ValueError):
-    """A legacy sign that must be removed before training."""
-
-
 class SampledGradientPenalty:
     """Score only declared partials of the next pre-activation output.
 
@@ -52,7 +48,12 @@ class SampledGradientPenalty:
                 "If you don't want gradient penalties, set grad_gain=0."
             )
         widths = {"Y": model.ny, "U": model.nu, "D": model.nd}
+        if model.hinges is not None:
+            widths["U"] += len(model.hinges.appended)
         for key, mask in grad_mapping.items():
+            if key == "U" and mask.shape[-1] == model.nu:
+                mask = torch.nn.functional.pad(mask, (0, widths["U"] - model.nu))
+                grad_mapping = {**grad_mapping, "U": mask}
             if tuple(mask.shape[-2:]) != (model.ny, widths[key]):
                 raise ValueError(
                     f"grad_mapping[{key!r}] has shape {tuple(mask.shape)}; the "
@@ -67,70 +68,57 @@ class SampledGradientPenalty:
         self.n_constrained = max(
             sum(int((m != 0).sum()) for m in self.signs.values()), 1)
         self.device = device
-        setpoints = set(cfg.grad_setpoints)
-        if model.hinges is not None:
-            setpoints.update(model.hinges.declared)
-        for module in model.modules():
-            if isinstance(module, Thermostat):
-                setpoints.update(module.setpoints)
-        commands = nm_mapping["U"]
-        unknown = setpoints.difference(commands)
-        if unknown:
-            raise ValueError(f"Unknown U setpoints: {sorted(unknown)}")
-        self.fixed = [i for i, c in enumerate(commands) if c in setpoints]
-        self.bounded = [j for j, i in enumerate(self.fixed) if commands[i] in cfg.grad_bounds]
-        for i in self.fixed:
-            if "U" in self.signs and self.signs["U"][:, i].any():
-                raise SetpointSignError(
-                    f"Remove setpoint {commands[i]!r} from grad_path. "
-                    "Neither setpoints nor thermostat hinges have a physical sign.")
-        unknown = cfg.grad_bounds.keys() - {c for k in "YUD" for c in nm_mapping[k]}
+        validate_bounds(cfg.grad_bounds, "grad_bounds")
+        columns = [c for k in "YUD" for c in nm_mapping[k]]
+        self.widths = [len(nm_mapping[k]) for k in "YUD"]
+        unknown = cfg.grad_bounds.keys() - set(columns)
         if unknown:
             raise ValueError(f"Unknown grad_bounds columns: {sorted(unknown)}")
-        self.ranges = {}
-        for key in "YUD":
-            limits = []
-            for column in nm_mapping[key]:
-                stats = norm_stats[column]
-                lo, hi = cfg.grad_bounds.get(column, (stats["min"], stats["max"]))
-                if not isfinite(lo) or not isfinite(hi) or lo > hi:
-                    raise ValueError(f"Invalid grad_bounds for {column!r}")
-                if stats["min"] == stats["max"]:
-                    if not lo <= stats["min"] <= hi:
-                        raise ValueError(f"Constant {column!r} lies outside grad_bounds")
-                    lo = hi = stats["min"]
-                limits.append([lo, hi, stats["shift"], stats["stretch"]])
-            self.ranges[key] = torch.tensor(limits, device=device, dtype=torch.float32).reshape(-1, 4).T
+        self.moving = {}
+        ranges = []
+        for column in columns:
+            stats = norm_stats[column]
+            pair = cfg.grad_bounds.get(column, [stats["min"], stats["max"]])
+            sides = [bound_side(raw) for raw in pair]
+            for name, offset in sides:
+                if (name is not None and name not in columns) or not isfinite(offset):
+                    raise ValueError(f"Invalid grad_bounds for {column!r}: {pair}")
+            if any(name is not None for name, _ in sides):
+                self.moving[column] = pair
+                lo, hi = 0., 1.
+            else:
+                lo, hi = pair
+                if lo > hi:
+                    raise ValueError(f"Invalid grad_bounds for {column!r}: {pair}")
+            ranges.append([lo, hi, stats["shift"], stats["stretch"]])
+        self.ranges = torch.tensor(ranges, device=device, dtype=torch.float32).T
+        self.order = bound_order(self.moving, columns, "grad_bounds")
+        self.index = {name: i for i, name in enumerate(columns)}
         # Only the outputs a sign is declared on need differentiating.
         self.outputs = sorted({i for m in self.signs.values()
                                for i in (m != 0).any(dim=1).nonzero().squeeze(1).tolist()})
         self.stateful = stateful_blocks(model)
 
-    def _sample(self, key, reference=None):
-        lo, hi, shift, stretch = self.ranges[key]
+    def _sample(self):
+        lo, hi, shift, stretch = self.ranges
         values = lo + torch.rand(self.n_samples, len(lo), device=self.device) * (hi - lo)
-        h = self.model.history_steps
-        window = values[:, None].repeat(1, h, 1)
-        if key == "U" and self.fixed:
-            if reference is None or reference.size(1) < h:
-                raise ValueError("Setpoints require a recorded U history in physical units")
-            # Draw whole rows of paired commands, never independent setpoints.
-            context = reference.detach()[:, :h, self.fixed].to(self.device)
-            valid = torch.isfinite(context).all(dim=(1, 2))
-            for j in self.bounded:
-                i = self.fixed[j]
-                valid &= ((context[..., j] >= lo[i]) & (context[..., j] <= hi[i])).all(dim=1)
-            context = context[valid]
-            if not len(context):
-                raise ValueError("No feasible recorded setpoint history for grad_bounds")
-            rows = torch.randint(len(context), (self.n_samples,), device=self.device)
-            window[:, :, self.fixed] = context[rows]
-        return (window - shift) / stretch
 
-    def compute(self, reference=None):
-        y = self._sample("Y")
-        u = self._sample("U", reference)
-        d = self._sample("D")
+        def resolve(raw):
+            name, offset = bound_side(raw)
+            return offset if name is None else values[:, self.index[name]] + offset
+
+        # Each dependent column starts as a uniform draw on [0, 1].
+        for column in self.order:
+            lower, upper = map(resolve, self.moving[column])
+            if (lower > upper).any():
+                raise ValueError(f"Crossed grad_bounds for {column!r}: {self.moving[column]}")
+            j = self.index[column]
+            values[:, j] = lower + values[:, j] * (upper - lower)
+        window = ((values - shift) / stretch)[:, None].repeat(1, self.model.history_steps, 1)
+        return window.split(self.widths, dim=-1)
+
+    def compute(self):
+        y, u, d = self._sample()
         if self.model.hinges is not None:
             u = self.model.hinges(y, u)
         inputs = {"Y": y, "U": u, "D": d}
@@ -159,8 +147,6 @@ class SampledGradientPenalty:
                 for key, grad in zip(leaves, grads):
                     if grad is None:     # an input this output does not read
                         continue
-                    if key == "U":
-                        grad = grad[..., :self.model.nu]  # added demand has no sign
                     # Shift this column throughout the history, all else fixed.
                     total = total + relu(-grad.sum(dim=1) * self.signs[key][i]).sum()
         return total / (self.n_samples * self.n_constrained)

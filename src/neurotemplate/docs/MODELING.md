@@ -249,7 +249,7 @@ physics instead of having to learn it:
 
 | Declaration | Acts in | Does |
 |---|---|---|
-| `inputs: {setpoint: {target: zone, map: nrelu}}` | learned blocks | Replaces the setpoint with cooling demand `relu(zone − setpoint)`. Use `map: relu` for heating demand `relu(setpoint − zone)`. The target can be an output or a current-row `reads` column. Add `keep: true` to retain raw commands and append demand only to this block. See [block mapping](HOOKS.md#block_mapping). |
+| `inputs: {setpoint: {minus: zone, map: nrelu}}` | learned blocks | Replaces the command locally with cooling demand `relu(zone − setpoint)`. Use `map: relu` for heating and `replace: false` to keep the raw input. See [block mapping](HOOKS.md#block_mapping). |
 | `ambient`, `scale`, `solar` | `rc_network`, `thermostat` | the outdoor temperature the network conducts to, what sets its units (default: its one heat input, in kW), the irradiance the ladder may route into more than one node |
 
 Nothing is inferred from column names. A declaration changes the

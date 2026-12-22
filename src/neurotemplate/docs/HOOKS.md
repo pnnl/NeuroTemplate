@@ -72,21 +72,9 @@ only the family the block takes reads its entry. `nt data ladder` and `nt data t
 there is no default, because a prior about a building is yours to state and those commands are where
 the data states it.
 
-By default a hinge replaces its command for all consumers. For example, a zone can
-compute demand from its own predicted temperature.
-
-```python
-"zone_b": {..., "inputs": {
-    # relu(zone - setpoint)
-    "Zone B Cool SP [degC]": {"target": "Zone B Temp [degC]", "map": "nrelu"},
-    # relu(setpoint - zone)
-    "Zone B Heat SP [degC]": {"target": "Zone B Temp [degC]", "map": "relu"},
-}}
-```
-
-To keep the command and add local demand (the m61 layout), declare
-`keep: true` on a learned block. For example, with both setpoints shared
-and the room predicted by a separate block, use this block mapping.
+A learned block can apply `map` to `input − minus` in physical units.
+`relu(x) = max(0, x)` and `nrelu(x) = max(0, −x)`. By default the result
+replaces the command in this block only. Set `replace` to `False` to use both.
 
 ```python
 {
@@ -94,19 +82,18 @@ and the room predicted by a separate block, use this block mapping.
     "equipment": {
         "Y": ["Heat", "Power"], "reads": ["Room"],
         "inputs": {
-            "Heating SP": {"target": "Room", "map": "relu", "keep": True},
-            "Cooling SP": {"target": "Room", "map": "nrelu", "keep": True},
+            "Heating SP": {"minus": "Room", "map": "relu", "replace": False,
+                           "name": "Heating Demand"},
+            "Cooling SP": {"minus": "Room", "map": "nrelu"},
         },
     },
 }
 ```
 
-Only equipment gets the two additional inputs. Each uses the setpoint's
-lag and corresponding temperature row, including predicted feedback. The
-difference is computed in physical units and divided by the largest active
-difference over the fitted ranges. Zero stays zero. The added slots follow
-command order. The model card reports expanded widths. Changing `keep`
-requires a new fit. Keep existing declarations to reload existing weights.
+Blocks may share a command and subtract different outputs or `reads` columns.
+Each hinge uses the matching history row, including predicted feedback, and
+scales by the largest active difference over the fitted ranges. Changing
+`replace` changes the input width and requires a new fit.
 
 ## custom_models
 
@@ -305,29 +292,23 @@ def plot_context_channels(nm_mapping):
 
 ## grad_path
 
-With `grad_gain > 0`, list only physical partial derivatives justified across
-the sampling range. Each sign still applies to a **sustained** shift of one
-column across all history rows and its effect on the next output. Other
-columns and computed hinge values stay fixed. Omit effects justified only
-for an instantaneous change. The sampler draws columns independently over
-training extrema or explicit physical `grad_bounds` (for example
-`grad_bounds: {"Delivered Heat [kW]": [0, 15]}`), preserves constants and
-applies the saved shift and stretch once.
+With `grad_gain > 0` each sign constrains the next output under a sustained
+shift of one input across its history. Other inputs, including computed
+hinges, stay fixed. Use the command name for its direct effect and the
+hinge's `name` (default `block.command`) for its demand effect. For example,
+`{"Heat": {"Heating Demand": 1}}` constrains the feature above. A setpoint
+sign is useful only if it holds across the sampled operating range.
 
-**Migration.** Remove setpoint signs, including old signs on cooling or
-heating hinges. Declared hinges and thermostats identify their setpoints
-automatically. List any additional raw U setpoints in modeling YAML under
-`grad_setpoints: ["Heating SP", "Cooling SP"]`. They stay paired in recorded
-histories. Declaring a sign on any of these is an error. Replace the old
-heater command example only if the measured input really is delivered
-heat. Evaluate local command effects with response probes instead.
+`grad_bounds` uses the same syntax as `control_bounds`. Each Y, U or D
+column is sampled uniformly in physical units before normalization. Omitted
+columns use training extrema. Either limit can reference a sampled column
+with an optional offset. Dependencies resolve in any declaration order.
 
-When evaluating an old run, `nt model load` reports an incompatible
-penalty as unavailable and still writes the forecast scores and report.
-The switch to uniform physical sampling makes `grad_penalty_raw` values
-incomparable with earlier runs. The zero-gradient shares in
-`command_sensitivity.json` can also change because they now use evaluation
-mode and evenly spaced windows including the tail.
+```yaml
+grad_bounds:
+  Heating SP: [15, 25]
+  Cooling SP: [[Heating SP, 1], 30]
+```
 
 ```python
 import json

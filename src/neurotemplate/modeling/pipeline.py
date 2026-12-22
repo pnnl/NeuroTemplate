@@ -37,6 +37,7 @@ from neurotemplate._typing import beartype
 
 from neurotemplate.modeling.config import ModelingConfig
 from neurotemplate.common.data_file import MODEL_ROLES, load_data_file, nm_mapping as read_roles
+from neurotemplate.modeling.hinge import gradient_mapping, hinge_declarations
 from neurotemplate.common.data_utils import (
     check_complete,
     compute_norm_stats,
@@ -152,6 +153,10 @@ def prepare_data(cfg: ModelingConfig, hooks) -> PreparedData:
         # Before the first step, not after the last: the checks run once
         # training is over, and `build_scenarios` re-validates on reload.
         synth_cfg.validate(nm_mapping)
+    sign_mapping = nm_mapping
+    if cfg.grad_path and block_spec:
+        inputs = {name: spec.get("inputs", {}) for name, spec in block_spec.items()}
+        sign_mapping = gradient_mapping(nm_mapping, hinge_declarations(inputs, nm_mapping))
     return PreparedData(
         train_dfs=train_raws,
         dev_dfs=dev_raws,
@@ -160,7 +165,7 @@ def prepare_data(cfg: ModelingConfig, hooks) -> PreparedData:
         nm_mapping=nm_mapping,
         block_spec=block_spec,
         norm_stats=norm_stats,
-        grad_masks=get_grad_masks(grad_path=cfg.grad_path, nm_mapping=nm_mapping),
+        grad_masks=get_grad_masks(grad_path=cfg.grad_path, nm_mapping=sign_mapping),
         synth_cfg=synth_cfg,
         head_stack=(hooks.output_heads(nm_mapping, norm_stats) if hasattr(hooks, "output_heads")
                     else HeadStack([RegressionHead() for _ in nm_mapping["Y"]], nm_mapping["Y"])),

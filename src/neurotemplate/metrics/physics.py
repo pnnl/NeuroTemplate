@@ -374,7 +374,12 @@ def _declared_hinges(system) -> dict[str, dict]:
     and the trained run cannot disagree about what is a thermostat."""
     model = contract_model(system)
     hinges = getattr(model, "hinges", None)
-    declared = {} if hinges is None else dict(hinges.declared)
+    declared = {}
+    if hinges is not None:
+        for entry in hinges.declared.values():
+            source = entry["source"]
+            # No single activation threshold describes multiple consumers.
+            declared[source] = entry if source not in declared else None
     for module in model.modules():
         if isinstance(module, ThermostatBlock):
             declared.update(module.setpoint_hinges())

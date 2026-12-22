@@ -64,6 +64,9 @@ def config_from_run_params(run_id: str, cls: type = ModelingConfig):
     if wants_control != ("sysid_run_id" in params):
         kinds = ("control", "model") if wants_control else ("model", "control")
         raise ConfigError(f"Run {run_id} is a {kinds[1]} run; this takes a {kinds[0]} run.")
+    if cls is ModelingConfig:
+        # This retired sampling option never changed the saved architecture.
+        params.pop("grad_setpoints", None)
     stale = sorted(set(params) - {f.name for f in fields(cls)})
     if stale:
         raise ConfigError(

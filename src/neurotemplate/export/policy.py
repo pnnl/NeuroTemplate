@@ -45,8 +45,9 @@ from neurotemplate.control.losses import resolve_objective
 from neurotemplate.control.pipeline import evaluate_closed_loop
 from neurotemplate.control.controller import describe_controller
 from neurotemplate.control.mpc import MPC
+from neurotemplate.common.bounds import bound_order, bound_side
 from neurotemplate.control.policy import (
-    _bound_order, _bound_side, _moving_bounds, read_columns,
+    _moving_bounds, read_columns,
 )
 from neurotemplate.control.closed_loop import power_term
 from neurotemplate.export import ccode
@@ -370,11 +371,11 @@ def _bounds_spec(cfg, nm_mapping: dict[str, list[str]]) -> list[dict]:
     moving = _moving_bounds(cfg)
 
     def side(raw) -> dict:
-        name, offset = _bound_side(raw)
+        name, offset = bound_side(raw)
         return {"value": offset} if name is None else {"column": name, "offset": offset}
 
     return [{"column": c, "low": side(moving[c][0]), "high": side(moving[c][1])}
-            for c in _bound_order(moving, nm_mapping["U"])]
+            for c in bound_order(moving, nm_mapping["U"])]
 
 
 class _PowerGraph(torch.nn.Module):

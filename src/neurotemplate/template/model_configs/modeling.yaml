@@ -112,8 +112,7 @@ plot: true
 # physics assertions, which always run when synth_cfg returns a spec.
 grad_gain: 0.0
 grad_n_samples: 128
-# Additional raw U setpoints held as recorded context and physical sampling ranges.
-grad_setpoints: []
+# Physical ranges, e.g. {"Heating SP": [15, 25], "Cooling SP": [["Heating SP", 1], 30]}
 grad_bounds: {}
 synth_n_scenarios: 32
 # Scenario horizon in HOURS, converted to steps against the data's own sampling

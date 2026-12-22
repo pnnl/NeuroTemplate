@@ -61,7 +61,7 @@ def test_a_sum_over_lags_that_violates_the_sign_is_penalised():
     assert _penalty(weights, _mask(1, 1, {(0, 0): 1})) > 0.0
 
 
-def test_physical_ranges_and_paired_context():
+def test_physical_bounds_and_setpoint_signs():
     from model_fixtures import unit_stats
     from neurotemplate.modeling.hinge import Hinges
     import pytest
@@ -74,30 +74,36 @@ def test_physical_ranges_and_paired_context():
     stats["high"].update(min=21, max=26)
     stats["sun"].update(min=0, max=500, shift=250, stretch=100, norm_type="z_score")
     stats["fixed"].update(min=3, max=3, stretch=3, norm_type="abs_max")
-    cfg = ModelingConfig(grad_bounds={"heat": [1, 9]}, grad_setpoints=["high"])
+    cfg = ModelingConfig(grad_bounds={"heat": [1, 9], "high": [["low", 1], 30], "low": [15, 25]})
     weights = torch.tensor([[-2., -100., 100.]], requires_grad=True)
     model = _Linear(weights)
     model.hinges = Hinges({"low": {"map": "relu", "target": "T"}}, mapping, stats)
     def penalty(j):
         return SampledGradientPenalty(model, {"U": _mask(1, 3, {(0, j): 1})},
                                       256, "cpu", cfg, mapping, stats)
-    for j in (1, 2):
-        with pytest.raises(ValueError, match="Remove setpoint"):
-            penalty(j)
+    assert penalty(1).compute().item() == 100
+    assert penalty(2).compute().item() == 0
     check = penalty(0)
-    reference = torch.tensor([[[0., 19., 21.], [0., 20., 22.]],
-                              [[0., 23., 25.], [0., 24., 26.]]])
     torch.manual_seed(7)
-    y = check._sample("Y")
+    y, u, d = check._sample()
     torch.manual_seed(7)
-    assert torch.equal(y, check._sample("Y"))
+    assert torch.equal(y, check._sample()[0])
     assert 20 <= y.min() < 21 and 24 < y.max() <= 25
-    u, d = check._sample("U", reference), check._sample("D")
-    assert (u[..., 2] - u[..., 1] == 2).all() and (u[:, 1, 1] - u[:, 0, 1] == 1).all()
+    assert u[..., 1].min() < 16 and u[..., 2].max() > 29
+    assert (u[..., 2] >= u[..., 1] + 1).all() and u[..., 2].max() <= 30
     assert .1 <= u[..., 0].min() and u[..., 0].max() <= .9
     assert (d[..., 1] == 1).all() and d[..., 0].abs().max() <= 2.5
     assert ((y[:, 0, 0] > 24) & (u[:, 0, 0] < .3)).any()
-    loss = check.compute(reference)
+    cfg.grad_bounds = {"high": [["low", 4], ["low", 4]], "low": ["T", "T"], "T": ["sun", "sun"]}
+    y2, u2, d2 = penalty(0)._sample()
+    torch.testing.assert_close((y2[..., 0] - 250) / 100, d2[..., 0])
+    torch.testing.assert_close(u2[..., 2], y2[..., 0] + 4)
+    for invalid in ({"low": ["high", 30], "high": ["low", 25]},
+                    {"low": ["missing", 30]}, {"low": ["T", 10]}, {"low": [2, 1]}):
+        cfg.grad_bounds = invalid
+        with pytest.raises(ValueError, match="grad_bounds"):
+            penalty(0)._sample()
+    loss = check.compute()
     assert loss.item() == 2
     assert torch.equal(torch.autograd.grad(loss, weights)[0], torch.tensor([[-1., 0., 0.]]))
 

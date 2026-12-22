@@ -108,7 +108,7 @@ def _verdict_section(results, balance: Optional[ObjectiveBalance],
     for s in sensitivity or []:
         if s.zero_share >= INSENSITIVE_AT:
             lines.append(f"- ⚠️ Zero one-step autograd gradient for `{s.column}` on "
-                         f"{s.zero_share * 100:.0f}% of sampled windows. See command_response.json for delayed effects.")
+                         f"{s.zero_share * 100:.0f}% of sampled windows.")
     if arch.get("solves"):
         capped = sum(n >= arch["max_iters"] for n in arch["solves"]) / len(arch["solves"])
         if capped > 0:

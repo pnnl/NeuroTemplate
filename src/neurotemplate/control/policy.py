@@ -35,7 +35,6 @@ selects a dynamics family on the sys-id side:
 from __future__ import annotations
 
 import math
-from graphlib import CycleError, TopologicalSorter
 from typing import Optional
 
 import numpy as np
@@ -45,6 +44,7 @@ import torch.nn as nn
 from neurotemplate.nm.system import Node
 from neurotemplate.nm import blocks
 
+from neurotemplate.common.bounds import bound_order, bound_side
 from neurotemplate.common.data_utils import NormStats
 from neurotemplate.control.losses import bound_columns, resolve_objective
 
@@ -142,16 +142,6 @@ class _Commands(nn.Module):
         return self.base(*args) * self.u_stretch + self.u_shift
 
 
-def _bound_side(side) -> tuple[Optional[str], float]:
-    """`(column or None, offset)` for one side of a `control_bounds` pair: a
-    number is `(None, value)`, a name `(name, 0)`, `[name, offset]` itself."""
-    if isinstance(side, list):
-        return side[0], float(side[1])
-    if isinstance(side, str):
-        return side, 0.0
-    return None, float(side)
-
-
 class _PerStepBounds(nn.Module):
     """Map bounded columns' commands from their fixed range onto a per-step range.
 
@@ -184,7 +174,7 @@ class _PerStepBounds(nn.Module):
         # constant `offset`.
         self.sides = [(None if name is None else sources[name], margin)
                       for column in order
-                      for name, margin in map(_bound_side, bounds[column])]
+                      for name, margin in map(bound_side, bounds[column])]
 
     def _side(self, k: int, args: tuple, columns: list, like: torch.Tensor) -> torch.Tensor:
         source, offset = self.sides[k]
@@ -561,14 +551,14 @@ def check_schedules(cfg, nm_mapping: dict[str, list[str]], norm_stats: NormStats
         return
     u_columns = nm_mapping["U"]
     umin, umax = control_box(cfg, nm_mapping, norm_stats, "cpu")
-    order = _bound_order(moving, u_columns)
+    order = bound_order(moving, u_columns)
     problems = []
     for split, frames in splits.items():
         for i, frame in enumerate(frames):
             reach = {c: (float(umin[j]), float(umax[j])) for j, c in enumerate(u_columns)}
 
             def side_range(raw):
-                name, offset = _bound_side(raw)
+                name, offset = bound_side(raw)
                 if name is None:
                     return offset, offset
                 if name in reach:
@@ -607,7 +597,7 @@ def _per_step_bounds(net, moving: dict[str, list], nm_mapping, keys, input_map, 
         if column not in u_columns:
             problems.append(f"{column!r} is not a U column ({u_columns})")
         for raw in pair:
-            side, _ = _bound_side(raw)
+            side, _ = bound_side(raw)
             if side is None:
                 continue
             if side in u_columns:
@@ -622,22 +612,8 @@ def _per_step_bounds(net, moving: dict[str, list], nm_mapping, keys, input_map, 
                              r_columns.index(side))
     if problems:
         raise ValueError("control_bounds: " + "; ".join(problems) + ".")
-    return _PerStepBounds(net, u_columns, moving, _bound_order(moving, u_columns),
+    return _PerStepBounds(net, u_columns, moving, bound_order(moving, u_columns),
                           umin, umax, sources)
-
-
-def _bound_order(moving: dict[str, list], u_columns: list[str]) -> list[str]:
-    """The moving columns, each after the bounded commands its sides name; a cycle is
-    refused."""
-    after = {column: {name for name, _ in map(_bound_side, pair)
-                      if name in u_columns and name in moving}
-             for column, pair in moving.items()}
-    try:
-        return list(TopologicalSorter(after).static_order())
-    except CycleError as e:
-        raise ValueError(f"control_bounds: the bounds read each other in a cycle "
-                         f"({' -> '.join(e.args[1])}); one of them has to be fixed "
-                         "or read from data.") from None
 
 
 # ── Policy description (for reportcard) ──────────────────────────
