@@ -20,7 +20,7 @@ from neurotemplate.nm.loss import Loss, PenaltyLoss
 
 from neurotemplate.modeling.config import ModelingConfig
 from neurotemplate.modeling.contract import contract_model
-from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty, signed_model
+from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty
 from neurotemplate.modeling.heads import HeadStack
 
 from neurotemplate._typing import beartype
@@ -84,18 +84,9 @@ def build_loss(
     objectives = [ref_loss]
 
     # ── Sampled gradient sign penalty ───────────────────────────────
-    #
-    # Samples random points in the normalised input space (gradient_sampling
-    # matches the run's norm_type; z_score by default), computes Jacobians,
-    # and penalizes wrong-sign entries. Decoupled from System rollout.
-    #
-    # Uses Neuromancer's Loss class with input_keys=[] since it doesn't
-    # read from the data dict — it generates its own synthetic inputs.
-
     if grad_masks and cfg.grad_gain > 0:
         penalty = SampledGradientPenalty(
-            model=signed_model(contract_model(system), nm_mapping, norm_stats,
-                               cfg.history_steps),
+            model=contract_model(system), nm_mapping=nm_mapping, norm_stats=norm_stats,
             grad_mapping=grad_masks,
             n_samples=cfg.grad_n_samples,
             device=cfg.device,

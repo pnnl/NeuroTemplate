@@ -55,7 +55,7 @@ def config_from_run_params(run_id: str, cls: type = ModelingConfig):
     """This run's params as a `cls` config.
 
     `cls` is ModelingConfig for a sys-id run and ControlConfig for a control
-    run. Ignore obsolete scheduling options in historical runs only.
+    run. Ignore obsolete scheduling and gradient sampling options in historical runs only.
     Unknown model or policy settings still fail closed.
     """
     params = _load_run_params(run_id)
@@ -63,6 +63,9 @@ def config_from_run_params(run_id: str, cls: type = ModelingConfig):
     if wants_control != ("sysid_run_id" in params):
         kinds = ("control", "model") if wants_control else ("model", "control")
         raise ConfigError(f"Run {run_id} is a {kinds[1]} run; this takes a {kinds[0]} run.")
+    if cls is ModelingConfig:
+        # This retired sampling option never changed the saved architecture.
+        params.pop("grad_setpoints", None)
     for key in ("ensemble_seeds", "ensemble_workers", "threads", "batch_known_inputs"):
         params.pop(key, None)
     stale = sorted(set(params) - {f.name for f in fields(cls)})

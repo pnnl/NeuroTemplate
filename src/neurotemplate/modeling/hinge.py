@@ -1,20 +1,4 @@
-"""
-The setpoint hinge: a U column read as the thermostat's clamped error.
-
-Declared per block, in the loss table's words, over the block's own zone:
-
-    "inputs": {
-        "Cool SP": {"target": "Zone", "map": "nrelu"},   # relu(zone - setpoint)
-        "Heat SP": {"target": "Zone", "map": "relu"},    # relu(setpoint - zone)
-    }
-
-A setpoint past the zone commands nothing, as on a real thermostat; without this a
-black box renders a setpoint as a smooth, always-active push, and a controller trained
-on it inherits that. It runs inside the rollout, over the whole window, because the zone
-is predicted there. The error is taken in physical units, so its zero sits where
-setpoint meets zone whatever each column's normalisation did, and it is scaled but never
-shifted, so the clamped side stays at exactly 0.
-"""
+"""Block-local demand features computed in physical units before scaling."""
 
 from __future__ import annotations
 
@@ -53,23 +37,45 @@ def hinge_scale(column: str, sign: int, setpoint: dict, zone: dict) -> float:
     return float(scale)
 
 
+def hinge_declarations(inputs_by_block, mapping):
+    """Stable feature order shared by training, reload and the sign file."""
+    declared = {}
+    used = {c for key in "YUD" for c in mapping[key]}
+    for block, inputs in inputs_by_block.items():
+        for source, entry in inputs.items():
+            # Saved target declarations replaced the command for every consumer.
+            local = "minus" in entry or entry.get("keep", False)
+            name = entry.get("name", f"{block}.{source}" if local else source)
+            if name in declared or (local and name in used):
+                raise ValueError(f"Duplicate hinge name {name!r} in {block!r}")
+            declared[name] = dict(entry, source=source, block=block, local=local,
+                                  target=entry.get("minus", entry.get("target")))
+    return dict(sorted(declared.items()))
+
+
+def gradient_mapping(mapping, declared):
+    """Include internal demand slots only in the gradient sign mapping."""
+    extra = [name for name, entry in declared.items() if entry.get("local")]
+    return {**mapping, "U": [*mapping["U"], *extra]}
+
+
 class Hinges(nn.Module):
-    """Every hinge a model declares, over one (Y, U) window pair in normalised units.
+    """Compute all features once. Each block selects its own demand slots."""
 
-    `declared` is `{U column: {"target": Y column, "map": "relu" | "nrelu"}}`. Every other
-    U column passes through, so the column names and the controller's view of U are
-    unchanged: the column just means something different to the model.
-    """
-
-    def __init__(self, declared: dict[str, dict], nm_mapping: dict[str, list[str]],
-                 norm_stats: dict[str, dict]):
+    def __init__(self, declared: dict, nm_mapping: dict[str, list[str]], norm_stats: dict):
         super().__init__()
-        self.declared = {column: dict(entry) for column, entry in declared.items()}
-        self.pairs = [(nm_mapping["U"].index(column), nm_mapping["Y"].index(entry["target"]))
-                      for column, entry in declared.items()]
+        self.declared = {
+            name: dict(entry, source=entry.get("source", name),
+                       target=entry.get("minus", entry.get("target")))
+            for name, entry in declared.items()
+        }
+        self.appended = [name for name, e in declared.items() if e.get("local", e.get("keep", False))]
+        self.keep = [name in self.appended for name in declared]
+        self.pairs = [(nm_mapping["U"].index(entry["source"]), nm_mapping["Y"].index(entry["target"]))
+                      for entry in self.declared.values()]
         self.signs = [MAP_SIGNS[entry["map"]] for entry in declared.values()]
-        rows = [(norm_stats[column], norm_stats[entry["target"]], column, MAP_SIGNS[entry["map"]])
-                for column, entry in declared.items()]
+        rows = [(norm_stats[e["source"]], norm_stats[e["target"]], e["source"], MAP_SIGNS[e["map"]])
+                for e in self.declared.values()]
         for name, values in (
                 ("u_shift", [u["shift"] for u, *_ in rows]),
                 ("u_stretch", [u["stretch"] for u, *_ in rows]),
@@ -79,13 +85,17 @@ class Hinges(nn.Module):
             self.register_buffer(name, torch.tensor(values, dtype=torch.float32), persistent=False)
 
     def forward(self, y: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
-        """`[batch, rows, ny], [batch, rows, nu] -> [batch, rows, nu]`: step `t` of U
+        """`[batch, rows, ny], [batch, rows, nu] -> [batch, rows, nu + appended]`: step `t` of U
         pairs with step `t` of Y."""
         out = list(u.unbind(-1))
         for i, ((j, k), sign) in enumerate(zip(self.pairs, self.signs)):
             setpoint = u[..., j] * self.u_stretch[i] + self.u_shift[i]
             zone = y[..., k] * self.z_stretch[i] + self.z_shift[i]
-            out[j] = soft_clamp_min(sign * (setpoint - zone)) / self.scale[i]
+            error = soft_clamp_min(sign * (setpoint - zone)) / self.scale[i]
+            if self.keep[i]:
+                out.append(error)
+            else:
+                out[j] = error
         return torch.stack(out, dim=-1)
 
     def describe(self) -> dict[str, dict]:

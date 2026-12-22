@@ -12,7 +12,8 @@ from pathlib import Path
 from neurotemplate.common.data_utils import get_grad_masks
 from neurotemplate.metrics.rollout import skill
 from neurotemplate.modeling.experiment import set_seeds
-from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty, signed_model
+from neurotemplate.modeling.hinge import gradient_mapping
+from neurotemplate.modeling.gradient_sampling import SampledGradientPenalty
 from neurotemplate.modeling.load import evaluate_trained, load_trained_dynamics
 from neurotemplate.modeling.contract import contract_model
 from neurotemplate.modeling.pipeline import render_reportcard, trained_heads, write_reportcard
@@ -24,12 +25,13 @@ from neurotemplate._typing import beartype
 def _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats):
     """Compute the raw (gain=1) gradient sign penalty."""
     penalty = SampledGradientPenalty(
-        model=signed_model(contract_model(dyn_sys), nm_mapping, norm_stats, cfg.history_steps),
+        model=contract_model(dyn_sys), nm_mapping=nm_mapping, norm_stats=norm_stats,
         grad_mapping=grad_masks,
         n_samples=cfg.grad_n_samples,
         device=cfg.device,
         cfg=cfg,
     )
+
     return penalty.compute().item()
 
 
@@ -91,7 +93,9 @@ def main() -> None:
     set_seeds(cfg.seed)
 
     grad_path_for_eval = args.grad_path or cfg.grad_path
-    grad_masks = get_grad_masks(grad_path=grad_path_for_eval, nm_mapping=nm_mapping)
+    hinges = getattr(contract_model(dyn_sys), "hinges", None)
+    sign_mapping = gradient_mapping(nm_mapping, hinges.declared) if hinges else nm_mapping
+    grad_masks = get_grad_masks(grad_path=grad_path_for_eval, nm_mapping=sign_mapping)
 
     # --no_synth → opt out by passing synth_cfg=None;
     # otherwise compute from nt_model, if it says how.
@@ -123,11 +127,11 @@ def main() -> None:
         print(f"  {m.name}: {m.rmse:.4f} vs {persistence_rmse[m.name]:.4f}, "
               f"skill {skill(m.rmse, persistence_rmse[m.name]):.2f}")
 
+    grad_penalty = None
     if grad_masks:
         grad_penalty = _eval_grad_penalty(dyn_sys, cfg, grad_masks, nm_mapping, norm_stats)
         print(f"\nGrad Penalty (raw): {grad_penalty:.6f}")
     else:
-        grad_penalty = None
         print("\nGrad Penalty (raw): N/A (no grad_path)")
 
     with open(plot_run_dir / "stats.dat", "w", encoding="utf-8") as f:

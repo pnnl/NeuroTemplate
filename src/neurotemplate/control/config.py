@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
+from neurotemplate.common.bounds import validate_bounds
 from neurotemplate.common.config import (
     DEFAULT_HORIZON_STEPS,
     DEFAULT_PAST_STEPS,
@@ -234,18 +235,7 @@ class ControlConfig(TimedWindows):
             raise ValueError(f"solver['rtol'] must be >= 0, got {self.solver['rtol']}")
 
         # Column names are resolved against the surrogate's U at policy build.
-        def side_ok(side) -> bool:
-            if isinstance(side, list):
-                return (len(side) == 2 and isinstance(side[0], str)
-                        and isinstance(side[1], (int, float)) and not isinstance(side[1], bool))
-            return isinstance(side, (int, float, str)) and not isinstance(side, bool)
-
-        for column, pair in self.control_bounds.items():
-            if not (isinstance(pair, list) and len(pair) == 2 and all(map(side_ok, pair))):
-                raise ValueError(
-                    f"control_bounds[{column!r}] must be a pair [low, high], each a "
-                    "number in the column's units, a column name, or "
-                    f"[column, offset] in the column's units, got {pair!r}.")
+        validate_bounds(self.control_bounds, "control_bounds")
 
     def fill_window_table(self, regulated: list[str], nm_mapping: dict[str, list[str]],
                           r_columns: list[str]) -> None:

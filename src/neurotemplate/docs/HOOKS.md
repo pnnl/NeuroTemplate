@@ -72,20 +72,28 @@ only the family the block takes reads its entry. `nt data ladder` and `nt data t
 there is no default, because a prior about a building is yours to state and those commands are where
 the data states it.
 
-Any other block may read a setpoint through a hinge, which changes the physics rather than the
-shapes, against the block's own predicted state:
+A learned block can apply `map` to `input − minus` in physical units.
+`relu(x) = max(0, x)` and `nrelu(x) = max(0, −x)`. By default the result
+replaces the command in this block only. Set `replace` to `False` to use both.
 
 ```python
-"zone_b": {..., "inputs": {
-    # relu(zone - setpoint)
-    "Zone B Cool SP [degC]": {"target": "Zone B Temp [degC]", "map": "nrelu"},
-    # relu(setpoint - zone)
-    "Zone B Heat SP [degC]": {"target": "Zone B Temp [degC]", "map": "relu"},
-}}
+{
+    "zone": {"Y": ["Room"]},
+    "equipment": {
+        "Y": ["Heat", "Power"], "reads": ["Room"],
+        "inputs": {
+            "Heating SP": {"minus": "Room", "map": "relu", "replace": False,
+                           "name": "Heating Demand"},
+            "Cooling SP": {"minus": "Room", "map": "nrelu"},
+        },
+    },
+}
 ```
 
-A setpoint past the zone then commands nothing, as on a real thermostat. Without it a model renders a
-setpoint as a smooth, always-active push, and a controller trained on it inherits that.
+Blocks may share a command and subtract different outputs or `reads` columns.
+Each hinge uses the matching history row, including predicted feedback, and
+scales by the largest active difference over the fitted ranges. Changing
+`replace` changes the input width and requires a new fit.
 
 ## custom_models
 
@@ -284,11 +292,23 @@ def plot_context_channels(nm_mapping):
 
 ## grad_path
 
-Not a hook: the sign file `grad_gain > 0` needs, `{output column: {input column: +1 | -1}}`, the known signs of
-the partial derivatives. Only list edges that hold everywhere in state space, because the penalty is evaluated
-at random off-trajectory points, so a relationship that holds only while some controller is active fires in the
-wrong places. A raw setpoint's partial, for one, is zero wherever the setpoint is satisfied. A hinged setpoint is
-differentiated as the hinge instead, so its sign is its push on the zone (-1 for a cooling `nrelu`).
+With `grad_gain > 0` each sign constrains the next output under a sustained
+shift of one input across its history. Other inputs, including computed
+hinges, stay fixed. Use the command name for its direct effect and the
+hinge's `name` (default `block.command`) for its demand effect. For example,
+`{"Heat": {"Heating Demand": 1}}` constrains the feature above. A setpoint
+sign is useful only if it holds across the sampled operating range.
+
+`grad_bounds` uses the same syntax as `control_bounds`. Each Y, U or D
+column is sampled uniformly in physical units before normalization. Omitted
+columns use training extrema. Either limit can reference a sampled column
+with an optional offset. Dependencies resolve in any declaration order.
+
+```yaml
+grad_bounds:
+  Heating SP: [15, 25]
+  Cooling SP: [[Heating SP, 1], 30]
+```
 
 ```python
 import json
@@ -296,7 +316,7 @@ import json
 signs = {"Tank Temperature [degC]": {
     "Tank Temperature [degC]": +1,      # thermal mass continuity
     "Ambient Temperature [degC]": +1,   # envelope conduction
-    "Heater Command [-]": +1,           # heat in raises temperature
+    "Delivered Heat [kW]": +1,           # heat in raises temperature
 }}
 json.dump(signs, open("data/grad_signs.json", "w"), indent=2)
 ```

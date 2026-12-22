@@ -41,7 +41,8 @@ def test_a_run_of_the_other_kind_or_outside_the_store_says_so(tmp_path, monkeypa
     from neurotemplate.modeling import load
     from neurotemplate.modeling.config import ModelingConfig
 
-    monkeypatch.setattr(load, "_load_run_params", lambda run_id: {"iters": 3})
+    monkeypatch.setattr(load, "_load_run_params", lambda run_id: {"iters": 3, "grad_setpoints": ["SP"]})
+    assert load.config_from_run_params("abc").iters == 3
     with pytest.raises(ConfigError, match="is a model run; this takes a control run"):
         load.config_from_run_params("abc", ControlConfig)
     monkeypatch.setattr(load, "_load_run_params", lambda run_id: {"sysid_run_id": "x"})

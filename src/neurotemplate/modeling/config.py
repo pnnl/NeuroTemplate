@@ -158,6 +158,7 @@ class ModelingConfig(TimedWindows):
     # physics assertions, which always run when synth_cfg returns a spec.
     grad_gain: float = 0.0
     grad_n_samples: int = 128
+    grad_bounds: dict[str, list] = field(default_factory=dict)
     synth_n_scenarios: int = 32
     # Scenario horizon in HOURS, converted to steps against the data's own
     # sampling frequency. A step count means nothing without knowing the

@@ -110,7 +110,7 @@ def command_response(dyn_sys, frames, nm_mapping, device, *, outputs, steps,
                      bounds, norm_stats, windows=256):
     """Pulse only the present command. Hold subsequent commands and disturbances
     at their pre-probe values and feed back only predictions."""
-    from neurotemplate.control.policy import _bound_side
+    from neurotemplate.common.bounds import bound_side
 
     model = copy.deepcopy(contract_model(dyn_sys)).eval()
     stateful = stateful_blocks(model)
@@ -137,7 +137,7 @@ def command_response(dyn_sys, frames, nm_mapping, device, *, outputs, steps,
     # perturbing a command that also supplies another command's limit.
     present = {}
     def side(raw, current):
-        source, offset = _bound_side(raw)
+        source, offset = bound_side(raw)
         if source is None:
             return current.new_full((len(current),), offset)
         if source in commands:

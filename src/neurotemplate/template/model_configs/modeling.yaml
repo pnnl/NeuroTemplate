@@ -101,6 +101,8 @@ plot: true
 # physics assertions, which always run when synth_cfg returns a spec.
 grad_gain: 0.0
 grad_n_samples: 128
+# Physical ranges, e.g. {"Heating SP": [15, 25], "Cooling SP": [["Heating SP", 1], 30]}
+grad_bounds: {}
 synth_n_scenarios: 32
 # Scenario horizon in HOURS, converted to steps against the data's own sampling
 # frequency. A step count means nothing without knowing the timestep, and for a

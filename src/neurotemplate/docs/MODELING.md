@@ -249,7 +249,7 @@ physics instead of having to learn it:
 
 | Declaration | Acts in | Does |
 |---|---|---|
-| `inputs: {setpoint: {target: zone, map: nrelu}}` | every family | the setpoint hinge: replaces a setpoint with the thermostat's clamped error against the block's own state, `relu(zone − setpoint)` for `nrelu` and `relu(setpoint − zone)` for `relu`, computed from the model's own prediction during a rollout. A setpoint above the zone is then free in the surrogate, as it is in the plant. The gradient stays alive on the inactive side, so a controller can learn to leave it. |
+| `inputs: {setpoint: {minus: zone, map: nrelu}}` | learned blocks | Replaces the command locally with cooling demand `relu(zone − setpoint)`. Use `map: relu` for heating and `replace: false` to keep the raw input. See [block mapping](HOOKS.md#block_mapping). |
 | `ambient`, `scale`, `solar` | `rc_network`, `thermostat` | the outdoor temperature the network conducts to, what sets its units (default: its one heat input, in kW), the irradiance the ladder may route into more than one node |
 
 Nothing is inferred from column names. A declaration changes the
