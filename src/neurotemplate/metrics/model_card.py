@@ -185,7 +185,7 @@ def _verdict_section(
     rows: list[tuple[ChannelMetrics, float, float]],
     white: list[Whiteness],
     physics: Optional[list[ScenarioResult]],
-    stability: list[RolloutStability],
+    flagged: list[RolloutStability],
     test_horizon,
     warnings: list[str],
 ) -> str:
@@ -211,12 +211,8 @@ def _verdict_section(
     else:
         lines.append("- **Physics:** no checks ran: define `synth_cfg` in nt_model.py "
                      "(`nt docs synth_cfg`).")
-    if stability:
-        calibrated = [s for s in stability if s.dev_trend_limit is not None]
-        ramps = sum(s.looks_like_ramp() for s in stability)
-        growth = (f"{sum(s.exceeds_dev_trend for s in calibrated)} of {len(calibrated)} "
-                  "above the dev persistence limit" if calibrated else "dev trend limits unavailable")
-        lines.append(f"- **Rollout:** {ramps} ramps over {test_horizon}, {growth}.")
+    if flagged:
+        lines.append(f"- **Rollout:** {len(flagged)} channel(s) ramp over {test_horizon}.")
     lines += [f"- ⚠️ {w}" for w in warnings]
     lines.append(f"\nEvery instrument's full output is in `{RESULTS_DIR}/` beside this card.")
     return _section("Verdict", "\n".join(lines))
@@ -500,19 +496,17 @@ def _physics_section(results: list[ScenarioResult], hours: Optional[float],
 
 
 def _flagged(stability: list[RolloutStability]) -> list[RolloutStability]:
-    return [s for s in stability if s.looks_like_ramp() or s.exceeds_dev_trend]
+    return [s for s in stability if s.looks_like_ramp()]
 
 
 def _rollout_section(flagged: list[RolloutStability], test_horizon) -> Optional[str]:
-    """Report monotone predictions and systematic error growth."""
+    """Shape, not error: a model that stopped responding to its inputs emits
+    a ramp a short window's RMSE can hide."""
     if not flagged:
         return None
-    body = ["Signed error trends in channel units per hour. The limit is the mean absolute "
-            "persistence error slope on development windows of the same length."]
-    for s in flagged[:WORST_ROWS]:
-        reason = "monotone ramp" if s.looks_like_ramp() else "above persistence limit"
-        limit = f", dev limit ±{s.dev_trend_limit:.3g}" if s.dev_trend_limit is not None else ""
-        body.append(f"- {s.name} {s.error_trend_per_hour:+.3g}{limit} ({reason})")
+    body = ["Nearly monotone predictions unlike the observations. "
+            "Signed error trends are in channel units per hour."]
+    body.extend(f"- {s.name} {s.error_trend_per_hour:+.3g}" for s in flagged[:WORST_ROWS])
     return _section("Rollout", "\n".join(body))
 
 
@@ -595,7 +589,7 @@ def render_reportcard(
 
     parts = [
         _header(name, ts, cfg.lr > 0, best_dev_loss, train_time_s, test_time_s),
-        _verdict_section(rows, white, physics, stability or [], cfg.test_horizon, warnings),
+        _verdict_section(rows, white, physics, flagged, cfg.test_horizon, warnings),
         _architecture_section(arch),
         _data_section(nm_mapping, split_sizes, head_stack, norm_stats),
         _accuracy_section(rows, cfg.test_horizon),

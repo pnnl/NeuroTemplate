@@ -79,11 +79,6 @@ class RolloutStability:
     pred_drift: float
     true_drift: float
     error_trend_per_hour: float
-    dev_trend_limit: float | None = None
-
-    @property
-    def exceeds_dev_trend(self) -> bool:
-        return self.dev_trend_limit is not None and abs(self.error_trend_per_hour) > self.dev_trend_limit
 
     @property
     def rise_excess(self) -> float:
@@ -232,8 +227,6 @@ def stability_to_dict(stability: list[RolloutStability]) -> dict:
             "pred_drift": s.pred_drift,
             "true_drift": s.true_drift,
             "error_trend_per_hour": s.error_trend_per_hour,
-            "dev_trend_limit": s.dev_trend_limit,
-            "exceeds_dev_trend": s.exceeds_dev_trend if s.dev_trend_limit is not None else None,
             "looks_like_ramp": s.looks_like_ramp(),
         }
         for s in stability

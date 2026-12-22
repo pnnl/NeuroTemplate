@@ -356,12 +356,6 @@ threshold.
 - **Rollout** flags channels that ramp while the observations do not.
   The stability artifact includes descriptive endpoint movement and the
   signed slope of prediction minus observation in channel units per hour.
-  Training flags mean signed error slopes whose magnitude exceeds the
-  mean absolute error slope of persistence on complete development windows
-  of the same duration and stride. Persistence holds the last observed value
-  fixed. A model that drifts on both splits cannot raise its own limit.
-  Without matching development windows the limit is unavailable.
-  Standalone rescoring reports descriptive slopes without fitting a limit.
 
 Test error is measured on the excitation in your data, which is rarely
 where a controller will drive the plant. The rollout and physics sections

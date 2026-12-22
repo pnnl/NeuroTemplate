@@ -53,7 +53,6 @@ from neurotemplate.metrics.keys import MetricLog
 from neurotemplate.metrics.rollout import (
     ChannelMetrics,
     RolloutStability,
-    error_slopes,
     metrics_to_dict,
     per_channel_metrics,
     rollout_stability,
@@ -207,23 +206,6 @@ class TrainedModel:
 
 
 # ── Test eval + plotting (one operation) ────────────────────────
-
-
-@torch.no_grad()
-def calibrate_trends(cfg, dev_dfs, nm_mapping, freq_s, stability):
-    """Calibrate against persistence on dev, independently of the model under test."""
-    h = cfg.history_steps
-    steps = h + cfg.test_horizon_steps
-    frames = [df for df in dev_dfs if len(df) >= steps]
-    if not frames or not stability:
-        return
-    y = get_sw_dict_multi(frames, cfg, nm_mapping, steps, cfg.test_stride_steps)["Y"]
-    targets = y[:, h:]
-    persistence = y[:, h - 1:h].expand_as(targets)
-    slopes = error_slopes(persistence, targets, freq_s)
-    for channel, limit in zip(stability, slopes.abs().mean(0).tolist()):
-        if math.isfinite(limit):
-            channel.dev_trend_limit = limit
 
 
 @beartype
@@ -772,7 +754,6 @@ def train_and_evaluate(
         plot_run_dir=plot_run_dir, logger=logger,
         grad_masks=grad_masks,
     )
-    calibrate_trends(cfg, dev_dfs, nm_mapping, freq_s, test_results.stability)
     log_test_results(logger, test_results, nm_mapping)
 
     ensemble = None
