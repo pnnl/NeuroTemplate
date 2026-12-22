@@ -23,13 +23,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+import torch
+
 from neurotemplate._typing import beartype
 
 from neurotemplate.metrics.card import RESULTS_DIR
 from neurotemplate.metrics.run_summary import write_run_summary
 from neurotemplate.common.data_file import MODEL_ROLES, load_data_file
 from neurotemplate.common.tracking import load_mlflow, save_checkpoint, tracked_run
-from neurotemplate.modeling.experiment import resolve_device, set_seeds, set_threads
+from neurotemplate.modeling.experiment import resolve_device, set_seeds
 
 from neurotemplate.control.config import ControlConfig
 from neurotemplate.control.load import load_frozen_dynamics
@@ -76,7 +78,7 @@ class TrainedPolicy:
 
 @beartype
 def train_control(cfg: ControlConfig,
-                  config_path: Optional[str] = None) -> TrainedPolicy:
+                  config_path: Optional[str] = None, *, on_start=None) -> TrainedPolicy:
     """Train, evaluate and log one policy as its own MLflow run.
 
     `cfg` comes from `load_config` or is built in code; it is validated
@@ -88,7 +90,7 @@ def train_control(cfg: ControlConfig,
     cfg = deepcopy(cfg)
     cfg.validate()
     cfg.device = resolve_device(cfg.device)
-    set_threads(cfg.threads)
+    torch.set_num_threads(1)
     cfg.seed = set_seeds(cfg.seed)
 
     # Point MLflow at the sys-id tracking store *before* loading the run.
@@ -167,6 +169,8 @@ def train_control(cfg: ControlConfig,
         stdout=["train_loss", "dev_loss"] + [f"train_{k}" for k in term_keys],
         logout=["train_loss", "dev_loss", "time"] + term_keys,
     ) as logger:
+        if on_start is not None:
+            on_start(logger.run.info)
         snapshot_hooks(hooks, CONTROL_SNAPSHOT, logger)
         logger.log_dict(nm_mapping, name="nm_mapping.json")
         best_dev = train_time_s = trained_balance = None
@@ -211,6 +215,11 @@ def train_control(cfg: ControlConfig,
         )
         write_reportcard(md, Path(cfg.savedir), logger=logger)
         log_control_results(logger, results)
+        if results.reference_response:
+            from neurotemplate.metrics.interactive import response_html
+            html = response_html(results.reference_response, nm_mapping["U"], cfg.steps_per_hour,
+                                 preview=True)
+            logger.log_text(html, name=f"{RESULTS_DIR}/reference_response.html")
         logger.log_dict(objective_to_dict(balance, power_diag, notes,
                                           trained_balance),
                         name=f"{RESULTS_DIR}/objective_diagnostics.json")

@@ -20,7 +20,6 @@ Sections (in order):
   Physics       — per check, how many channels pass, and the failures
   Rollout       — channels that ramp or drift well past the truth; omitted
                   when none do
-  Seed ensemble — the spread across `cfg.ensemble_seeds` models, when > 1
   Hyperparameters — one line
 
 Single entry point: render_reportcard(...) returns the markdown string.
@@ -33,7 +32,6 @@ from __future__ import annotations
 import math
 import statistics
 from collections import Counter
-from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
 
@@ -62,94 +60,6 @@ from neurotemplate._typing import beartype
 MAX_ROWS = 12
 #: How many worst rows a capped table shows.
 WORST_ROWS = 8
-#: A rollout drifting more than this multiple of the truth's drift is flagged.
-DRIFT_RATIO_WARN = 2.0
-
-
-# ── Seed ensemble spread ──────────────────────────────────────────
-#
-# Every number elsewhere on the reportcard comes from one trained model —
-# one draw from whatever the seed happened to give. `pipeline.train_and_
-# evaluate` optionally trains `cfg.ensemble_seeds` models (see that field's
-# comment in ModelingConfig) and hands the per-seed results here to be
-# turned into the spread these types describe.
-
-
-@dataclass(frozen=True)
-class SeedSpread:
-    """min/median/max of one metric across an ensemble of seeds.
-
-    Order statistics, not mean +/- std: a handful of seeds is nowhere near
-    enough to trust a Gaussian assumption, and printing a stray min or max
-    is honest about that instead of implying more precision than a handful
-    of draws support.
-    """
-    min: float
-    median: float
-    max: float
-
-
-def spread_stats(values: list[float]) -> SeedSpread:
-    """Build a SeedSpread from one metric's per-seed values."""
-    return SeedSpread(min=min(values), median=statistics.median(values), max=max(values))
-
-
-@dataclass(frozen=True)
-class EnsembleSpread:
-    """Spread across `cfg.ensemble_seeds` independently-trained models.
-
-    Built by pipeline.train_and_evaluate from the same TestResults and
-    describe_dynamics structures a single-seed run already produces — see
-    ModelingConfig.ensemble_seeds. Each dict is keyed by whatever
-    distinguishes one of its rows from another; empty dicts render nothing.
-    """
-    n_seeds: int
-    rmse: dict[str, SeedSpread]        # channel -> spread
-    physics: dict[str, SeedSpread]     # "scenario | channel" -> spread
-    tau_slow: dict[str, SeedSpread]    # zone -> spread of its slowest time constant (rc_network)
-    # "scenario | channel" -> how many seeds passed the check. The loud
-    # signal: a verdict that flips between seeds is not a property of the
-    # model family, whatever the values' spread looks like.
-    physics_passed: dict[str, int] = field(default_factory=dict)
-
-
-def _spread_table(rows: list[tuple[str, SeedSpread]]) -> list[str]:
-    """A 4-column min/median/max markdown table, one row per named spread."""
-    lines = ["| Channel | Min | Median | Max |", "|---|---:|---:|---:|"]
-    for name, s in rows:
-        lines.append(f"| `{name}` | {s.min:.4g} | {s.median:.4g} | {s.max:.4g} |")
-    return lines
-
-
-def _widest(spreads: dict[str, SeedSpread]) -> list[tuple[str, SeedSpread]]:
-    """The spreads widest relative to their median, at most MAX_ROWS."""
-    def width(s: SeedSpread) -> float:
-        return (s.max - s.min) / abs(s.median) if s.median else float("inf")
-    return sorted(spreads.items(), key=lambda kv: -width(kv[1]))[:MAX_ROWS]
-
-
-def _ensemble_section(ensemble: Optional[EnsembleSpread]) -> Optional[str]:
-    """Min/median/max across the seed ensemble; None without one."""
-    if ensemble is None:
-        return None
-    body = [f"Across **{ensemble.n_seeds}** seeds (`cfg.seed` .. `cfg.seed + "
-            f"{ensemble.n_seeds - 1}`). Every other number on this card is the "
-            "first seed's; this is the error bar around them.\n"]
-    for title, spreads in (("Test RMSE", ensemble.rmse),
-                           ("`tau_slow` (hours)", ensemble.tau_slow)):
-        if spreads:
-            shown = _widest(spreads)
-            more = (f" (the {len(shown)} widest of {len(spreads)})"
-                    if len(shown) < len(spreads) else "")
-            body += [f"**{title}**{more}:\n", *_spread_table(shown), ""]
-    flips = {key: n for key, n in ensemble.physics_passed.items()
-             if 0 < n < ensemble.n_seeds}
-    if ensemble.physics:
-        body.append("**Physics verdicts that change with the seed:** "
-                    + (", ".join(f"`{key}` ({n}/{ensemble.n_seeds})"
-                                 for key, n in sorted(flips.items()))
-                       if flips else "none") + ".")
-    return _section("Seed ensemble spread", "\n".join(body))
 
 
 # ── Header and verdict ────────────────────────────────────────────
@@ -213,12 +123,8 @@ def _verdict_section(
     else:
         lines.append("- **Physics:** no checks ran: define `synth_cfg` in nt_model.py "
                      "(`nt docs synth_cfg`).")
-    lines.append(
-        f"- **Rollout:** {len(flagged)} channel(s) ramp or drift past "
-        f"{DRIFT_RATIO_WARN:g}× the truth over {test_horizon} (Rollout)."
-        if flagged else
-        f"- **Rollout:** no channel ramps or drifts past {DRIFT_RATIO_WARN:g}× "
-        f"the truth over {test_horizon}.")
+    if flagged:
+        lines.append(f"- **Rollout:** {len(flagged)} channel(s) ramp over {test_horizon}.")
     lines += [f"- ⚠️ {w}" for w in warnings]
     lines.append(f"\nEvery instrument's full output is in `{RESULTS_DIR}/` beside this card.")
     return _section("Verdict", "\n".join(lines))
@@ -506,8 +412,7 @@ def _physics_section(results: list[ScenarioResult], hours: Optional[float],
 
 
 def _flagged(stability: list[RolloutStability]) -> list[RolloutStability]:
-    return [s for s in stability
-            if s.looks_like_ramp() or s.drift_ratio > DRIFT_RATIO_WARN]
+    return [s for s in stability if s.looks_like_ramp()]
 
 
 def _rollout_section(flagged: list[RolloutStability], test_horizon) -> Optional[str]:
@@ -515,16 +420,9 @@ def _rollout_section(flagged: list[RolloutStability], test_horizon) -> Optional[
     a ramp a short window's RMSE can hide."""
     if not flagged:
         return None
-    ramps = [s.name for s in flagged if s.looks_like_ramp()]
-    drifts = [s for s in flagged if not s.looks_like_ramp()]
-    body = [f"Over {test_horizon} rollouts; closed loop runs far longer, so free-run "
-            "a flagged channel over a long horizon before training a controller on it.\n"]
-    if ramps:
-        body.append(f"- Ramping (monotone, unlike the truth): {_names(ramps, limit=WORST_ROWS)}")
-    if drifts:
-        worst = sorted(drifts, key=lambda s: -s.drift_ratio)
-        body.append(f"- Drifting past {DRIFT_RATIO_WARN:g}× the truth: " + _names(
-            [f"{s.name} {s.drift_ratio:.1f}×" for s in worst], limit=WORST_ROWS, quote=False))
+    body = ["Nearly monotone predictions unlike the observations. "
+            "Signed error trends are in channel units per hour."]
+    body.extend(f"- {s.name} {s.error_trend_per_hour:+.3g}" for s in flagged[:WORST_ROWS])
     return _section("Rollout", "\n".join(body))
 
 
@@ -551,8 +449,8 @@ def render_reportcard(
     physics: Optional[list[ScenarioResult]] = None,
     physics_steps: Optional[int] = None,
     whiteness: Optional[list[Whiteness]] = None,
+    unavailable: Optional[list[str]] = None,
     persistence: Optional[list[ChannelMetrics]] = None,
-    ensemble: Optional[EnsembleSpread] = None,
     head_stack: Optional[HeadStack] = None,
     norm_stats: Optional[dict] = None,
     test_df: Optional[pd.DataFrame] = None,
@@ -573,7 +471,6 @@ def render_reportcard(
         persistence:   The same for persistence, the bar `test_metrics` is
                        scored against; required for the accuracy section.
         whiteness:     One-step residual whiteness per continuous channel.
-        ensemble:      Optional EnsembleSpread from cfg.ensemble_seeds > 1.
         head_stack:    Optional HeadStack, physical units: head kinds, and
                        bounded-coverage warnings against `test_df`.
         run_name:      MLflow run name (falls back to cfg.run).
@@ -591,7 +488,7 @@ def render_reportcard(
     white = whiteness or []
     flagged = _flagged(stability or [])
 
-    warnings = _outside_bounds(head_stack, test_df)
+    warnings = _outside_bounds(head_stack, test_df) + (unavailable or [])
     if norm_stats is not None:
         frozen = degenerate_mapped_columns(norm_stats, nm_mapping)
         if frozen:
@@ -615,7 +512,6 @@ def render_reportcard(
         _whiteness_section(white),
         None if physics is None else _physics_section(physics, cfg.synth_hours, physics_steps),
         _rollout_section(flagged, cfg.test_horizon),
-        _ensemble_section(ensemble),
     ]
     parts += [p for p in optional if p is not None]
     parts.append(_hyperparameters_line(cfg))

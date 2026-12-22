@@ -28,7 +28,7 @@ Pure numpy: residual series in, verdicts out.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
@@ -62,6 +62,9 @@ class Whiteness:
     cp_bound: float        # its 95% Kolmogorov–Smirnov bound
     peak_period_h: float   # period of the largest periodogram ordinate
 
+    pairs: list[int] = field(default_factory=list)
+    records: dict = field(default_factory=dict)
+
     @property
     def white(self) -> bool:
         return (self.acf_outside <= ACF_OUTSIDE_LIMIT
@@ -90,37 +93,60 @@ def cumulated_periodogram(e: np.ndarray) -> np.ndarray:
     e = e - e.mean()
     m = (len(e) - 1) // 2
     power = np.abs(np.fft.rfft(e))[1:m + 1] ** 2
+    if power.sum() <= np.finfo(float).eps * len(e) * np.dot(e, e):
+        raise ValueError("zero retained spectral power")
     return np.cumsum(power) / power.sum()
 
 
-@beartype
-def whiteness(e: np.ndarray, name: str, step_s: float) -> Whiteness:
-    """Both tests on one residual series `e`, sampled every `step_s` seconds.
+def record_whiteness(records, name, step_s):
+    """Pool within-record ACF by pair count. Keep each spectrum on its own
+    frequency grid and report the largest relative KS deviation."""
+    valid, details = [], {}
+    for file_id, values in records.items():
+        e = np.asarray(values, dtype=float)
+        info = details[file_id] = {"n": len(e)}
+        if len(e) < 16:
+            info["reason"] = "needs at least 16 samples"
+        elif not np.isfinite(e).all():
+            info["reason"] = "nonfinite residuals"
+        elif np.ptp(e) == 0:
+            info["reason"] = "zero variance"
+        else:
+            try:
+                cp = cumulated_periodogram(e)
+            except ValueError as exc:
+                info["reason"] = str(exc)
+                continue
+            m = len(cp)
+            peak = int(np.argmax(np.diff(cp, prepend=0))) + 1
+            info.update(cp_deviation=float(np.max(np.abs(cp - np.arange(1, m + 1) / m))),
+                        cp_bound=float(KS_95 / np.sqrt(m)),
+                        peak_period_h=len(e) / peak * step_s / 3600)
+            valid.append(e)
+    if not valid:
+        return None, details
 
-    The ACF is tested to a day of lags, or a quarter of the series if that is
-    shorter: a daily driver is the commonest thing a building model misses.
-    """
-    n = len(e)
-    if n < 16 or not np.std(e) > 0:
-        raise ValueError(f"`{name}`: whiteness needs a varying residual series "
-                         f"of at least 16 steps, got {n}.")
-    lags = max(1, min(round(86400 / step_s), n // 4))
-    acf = autocorrelation(e, lags)
-    cp = cumulated_periodogram(e)
-    m = len(cp)
-    line = np.arange(1, m + 1) / m
-    power = np.diff(np.concatenate([[0.0], cp]))
-    peak = int(np.argmax(power)) + 1          # Fourier index k: period n / k steps
-    return Whiteness(
-        name=name,
-        n=n,
-        lag1=float(acf[0]),
-        lags=lags,
-        acf_outside=float(np.mean(np.abs(acf) > 1.96 / np.sqrt(n))),
-        cp_deviation=float(np.max(np.abs(cp - line))),
-        cp_bound=KS_95 / np.sqrt(m),
-        peak_period_h=n / peak * step_s / 3600,
-    )
+    lags = max(1, min(round(86400 / step_s), max(map(len, valid)) // 4))
+    pairs = np.zeros(lags, dtype=int)
+    pooled = np.zeros(lags)
+    for e in valid:
+        count = np.maximum(len(e) - np.arange(1, lags + 1), 0)
+        pairs += count
+        pooled += autocorrelation(e, lags) * count
+    acf = pooled / pairs
+    worst = max((d for d in details.values() if "reason" not in d),
+                key=lambda d: (d["cp_deviation"] / d["cp_bound"], d["peak_period_h"]))
+    return Whiteness(name, sum(map(len, valid)), float(acf[0]), lags,
+                     float(np.mean(np.abs(acf) > 1.96 / np.sqrt(pairs))),
+                     worst["cp_deviation"], worst["cp_bound"], worst["peak_period_h"],
+                     pairs.tolist(), details), details
+
+
+def whiteness(e: np.ndarray, name: str, step_s: float) -> Whiteness:
+    result, details = record_whiteness({"series": e}, name, step_s)
+    if result is None:
+        raise ValueError(details["series"]["reason"])
+    return result
 
 
 @beartype

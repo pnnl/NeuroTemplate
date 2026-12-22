@@ -186,7 +186,7 @@ class _PerStepBounds(nn.Module):
         return _current(args[key], row, width)[:, column] + offset
 
     def _limits(self, n: int, args: tuple, columns: list,
-                step: int) -> tuple[torch.Tensor, torch.Tensor]:
+                step: int, *, probe=False) -> tuple[torch.Tensor, torch.Tensor]:
         """(low, high) of the `n`-th bounded column at this step; a crossing raises."""
         like = columns[self.columns[n]]
         low = self._side(2 * n, args, columns, like)
@@ -194,7 +194,7 @@ class _PerStepBounds(nn.Module):
         # During export the graph marks crossings with NaN and the runtime raises.
         tracing = (torch.jit.is_tracing() or torch.compiler.is_exporting()
                    or torch.compiler.is_compiling())
-        if not tracing:
+        if not tracing and not probe:
             crossed = low > high
             if crossed.any():
                 windows = crossed.nonzero().flatten()
@@ -209,11 +209,18 @@ class _PerStepBounds(nn.Module):
         return low, high
 
     def forward(self, *args: torch.Tensor) -> torch.Tensor:
-        u = self.base(*args)
         step, self.steps_taken = self.steps_taken, self.steps_taken + 1
+        return self._map(args, step)
+
+    def probe(self, *args):
+        """Return NaN for infeasible sensitivity probes without issuing commands."""
+        return self._map(args, self.steps_taken, probe=True)
+
+    def _map(self, args, step, probe=False):
+        u = self.base(*args)
         columns = list(u.unbind(-1))
         for n, j in enumerate(self.columns):
-            low, high = self._limits(n, args, columns, step)
+            low, high = self._limits(n, args, columns, step, probe=probe)
             share = (u[:, j] - self.umin[j]) / (self.umax[j] - self.umin[j])
             columns[j] = torch.where(low > high, torch.nan, low + share * (high - low))
         return torch.stack(columns, dim=-1)

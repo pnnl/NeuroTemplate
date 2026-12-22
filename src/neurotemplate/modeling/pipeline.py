@@ -15,12 +15,6 @@ non-trivial steps):
 and passed to the evaluation path. None means "physics checks disabled for
 this run" — the single fact, not a re-check at every callsite. Training never
 sees it: the scenarios are assertions on the trained surrogate, not a loss.
-
-`train_and_evaluate` also owns the seed-ensemble loop (`cfg.ensemble_seeds`):
-every number this module produces is otherwise a single seed's draw, and this
-is the one place that both trains a final model and produces the reportcard,
-so it is the DRY home for turning several draws into a reported spread. See
-ModelingConfig.ensemble_seeds and model_card.EnsembleSpread.
 """
 
 import math
@@ -50,10 +44,10 @@ from neurotemplate.common.data_utils import (
 )
 from neurotemplate.modeling.experiment import fit_dynamics, set_seeds
 from neurotemplate.modeling.heads import HeadStack, RegressionHead
+from neurotemplate.metrics.keys import MetricLog
 from neurotemplate.metrics.rollout import (
     ChannelMetrics,
     RolloutStability,
-    metric_key,
     metrics_to_dict,
     per_channel_metrics,
     rollout_stability,
@@ -64,12 +58,9 @@ from neurotemplate.metrics.card import RESULTS_DIR, write_reportcard as _write_r
 from neurotemplate.modeling.contract import contract_model
 from neurotemplate.modeling.dynamics import describe_dynamics, fill_spinup
 from neurotemplate.modeling.plotting import plot_predictions, plot_synthetic
-from neurotemplate.metrics.model_card import (
-    EnsembleSpread,
-    render_reportcard as _render_reportcard,
-    spread_stats,
-)
+from neurotemplate.metrics.model_card import render_reportcard as _render_reportcard
 from neurotemplate.metrics.whiteness import Whiteness, whiteness, whiteness_to_dict
+from neurotemplate.metrics.whiteness import record_whiteness
 from neurotemplate.metrics.physics import (
     ReadoutSummary,
     ScenarioOutcome,
@@ -115,7 +106,7 @@ class PreparedData:
     norm_stats: dict
     grad_masks: dict
     synth_cfg: Optional[SynthSpec]
-    head_stack: HeadStack
+    head_stack: Optional[HeadStack]
 
 
 def prepare_data(cfg: ModelingConfig, hooks) -> PreparedData:
@@ -195,6 +186,7 @@ class TestResults:
     persistence: list[ChannelMetrics] = field(default_factory=list)
     # Whiteness of the one-step-ahead residuals, per continuous Y channel.
     whiteness: list[Whiteness] = field(default_factory=list)
+    unavailable: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -205,8 +197,6 @@ class TrainedModel:
     best_dev_loss: Optional[float]     # None at lr: 0, which trains nothing
     train_time_s: Optional[float]
     test_results: TestResults
-    # None unless cfg.ensemble_seeds > 1.
-    ensemble: Optional[EnsembleSpread]
 
 
 # ── Test eval + plotting (one operation) ────────────────────────
@@ -262,7 +252,12 @@ def evaluate_and_plot(
     metrics = per_channel_metrics(pred, true, nm_mapping["Y"])
     # RMSE alone cannot see a model that has stopped responding to its inputs
     # and is emitting a ramp; compare the rollout's shape to the truth's too.
-    stability = rollout_stability(pred, true, nm_mapping["Y"])
+    unavailable = []
+    stability = []
+    if pred.shape[1] >= 2:
+        stability = rollout_stability(pred, true, nm_mapping["Y"], freq_s)
+    else:
+        unavailable.append("Rollout shape unavailable (1 target per window, need 2).")
 
     # Persistence sees exactly what the rollout sees at its start — the
     # seeded history — and holds the last of it. Same span, same units.
@@ -275,10 +270,17 @@ def evaluate_and_plot(
                            dtype=pred.dtype, device=pred.device)
     normalized_rmse = ((pred - true) / stretch).pow(2).mean().sqrt().item()
 
-    # A residual that never varies has nothing to test.
     residuals = one_step_residuals(cfg, dyn_sys, test_dfs, nm_mapping)
-    white = [whiteness(residuals[:, i], name, freq_s)
-             for i, name in enumerate(nm_mapping["Y"]) if residuals[:, i].std() > 0]
+    white = []
+    for i, name in enumerate(nm_mapping["Y"]):
+        records = {key: values[:, i] for key, values in residuals.items()}
+        result, files = record_whiteness(records, name, freq_s)
+        if result is not None:
+            white.append(result)
+        for key, info in files.items():
+            if "reason" in info:
+                unavailable.append(f"Whiteness unavailable for {name}, file {key} "
+                                   f"(n={info['n']}), {info['reason']}.")
 
     # Physics assertions on synthetic states the recorded data never visits.
     # The verdicts are the point; the figures are for when one surprises you.
@@ -302,7 +304,7 @@ def evaluate_and_plot(
         physics_steps=None if outcome is None else synth_steps(cfg, freq_s),
         readouts=None if outcome is None else outcome.readouts,
         persistence=persistence,
-        whiteness=white,
+        whiteness=white, unavailable=unavailable,
     )
 
 
@@ -311,14 +313,11 @@ _ONE_STEP_BATCH = 4096
 
 
 def one_step_residuals(cfg, dyn_sys, test_dfs: list[DataFrame],
-                       nm_mapping: dict[str, list[str]]) -> np.ndarray:
-    """[n, ny] one-step-ahead prediction errors over the test split, in
-    physical units and time order: every step seeded from the recorded
-    history before it and predicted one step ahead. Files are concatenated;
-    the one seam per file is noise to the whiteness tests."""
+                       nm_mapping: dict[str, list[str]]) -> dict:
+    """One-step errors keyed by test file index, in physical units."""
     data = get_sw_dict_multi(dfs=test_dfs, cfg=cfg, nm_mapping=nm_mapping,
                              steps=cfg.history_steps + 1, stride=1)
-    data.pop("source_idx")
+    source = data.pop("source_idx").cpu().numpy()
     n = data["Y"].shape[0]
     errors = []
     with torch.no_grad():
@@ -326,7 +325,9 @@ def one_step_residuals(cfg, dyn_sys, test_dfs: list[DataFrame],
             out = dyn_sys({k: v[start:start + _ONE_STEP_BATCH] for k, v in data.items()})
             h = cfg.history_steps
             errors.append((out["yn"][:, h, :] - out["Y"][:, h, :]).cpu().numpy())
-    return np.concatenate(errors)
+    pooled = np.concatenate(errors)
+    return {frame.attrs.get("path") or str(i): pooled[source == i]
+            for i, frame in enumerate(test_dfs)}
 
 
 def trained_heads(dyn_sys, norm_stats: dict) -> Optional[HeadStack]:
@@ -429,7 +430,6 @@ def render_reportcard(
     best_dev_loss: Optional[float] = None,
     train_time_s: Optional[float] = None,
     split_sizes: Optional[dict[str, dict[str, int]]] = None,
-    ensemble: Optional[EnsembleSpread] = None,
 ) -> str:
     """
     Render the markdown reportcard for one run.
@@ -438,9 +438,6 @@ def render_reportcard(
     section. `test_dfs` feeds the bounded-channel coverage check, against
     `head_stack`'s bounds; both are in physical units. Multi-file splits are
     concatenated for the coverage check only.
-
-    `ensemble` is the optional cfg.ensemble_seeds > 1 spread (see
-    train_and_evaluate); None renders no extra section.
     """
     arch = describe_dynamics(dyn_sys, cfg)
     test_df_for_coverage = None if test_dfs is None else pool_dfs(test_dfs)
@@ -451,9 +448,8 @@ def render_reportcard(
         stability=test_results.stability,
         physics=test_results.physics,
         physics_steps=test_results.physics_steps,
-        whiteness=test_results.whiteness,
+        whiteness=test_results.whiteness, unavailable=test_results.unavailable,
         persistence=test_results.persistence,
-        ensemble=ensemble,
         nm_mapping=nm_mapping,
         head_stack=head_stack,
         norm_stats=norm_stats,
@@ -489,18 +485,20 @@ def log_test_results(
         return
 
     persistence_rmse = {m.name: m.rmse for m in test_results.persistence}
-    flat: dict[str, float] = {"test_rmse": test_results.normalized_rmse}
+    flat = {"test_rmse": test_results.normalized_rmse,
+            "test_normalized_rmse": test_results.normalized_rmse}
+    rows = MetricLog()
     for m in test_results.metrics:
-        safe = metric_key(m.name)
-        flat[f"test_{safe}_rmse"] = m.rmse
-        flat[f"persistence_{safe}_rmse"] = persistence_rmse[m.name]
-        channel_skill = skill(m.rmse, persistence_rmse[m.name])
-        if not math.isnan(channel_skill):
-            flat[f"test_{safe}_skill"] = channel_skill
+        baseline = persistence_rmse[m.name]
+        rows.add("test_", m.name, "Y", "_rmse", m.rmse, "physical")
+        rows.add("persistence_", m.name, "Y", "_rmse", baseline, "physical")
+        score = skill(m.rmse, baseline)
+        rows.add("test_", m.name, "Y", "_skill", None if math.isnan(score) else score, "1")
     for st in test_results.stability:
-        flat[f"test_{metric_key(st.name)}_drift_ratio"] = st.drift_ratio
+        rows.add("test_", st.name, "Y", "_error_trend_per_hour", st.error_trend_per_hour,
+                 "physical/hour")
     for w in test_results.whiteness:
-        flat[f"test_{metric_key(w.name)}_white"] = float(w.white)
+        rows.add("test_", w.name, "Y", "_white", float(w.white), "1")
     if test_results.physics is not None:
         # One gate number to sort a leaderboard by, plus per-(scenario, channel)
         # detail — so a channel someone does not care about can be excluded from
@@ -510,12 +508,15 @@ def log_test_results(
         )
         flat["physics_checks_total"] = float(len(test_results.physics))
         for r in test_results.physics:
-            key = metric_key(r.key)
-            flat[f"physics_{key}"] = r.value
-            flat[f"physics_{key}_passed"] = float(r.passed)
+            rows.add("physics_", r.channel, "physics", "", r.value, "scenario", scenario=r.name)
+            rows.add("physics_", r.channel, "physics", "_passed", float(r.passed), "1",
+                     scenario=r.name)
 
-    logger.log_metrics(flat)
+    mapping = {}
+    logger.log_metrics(rows.allocate(flat, mapping))
+    logger.log_dict(mapping, name=f"{RESULTS_DIR}/metric_keys.json")
     results = {
+        "unavailable.json": {"diagnostics": test_results.unavailable},
         "test_metrics.json": metrics_to_dict(test_results.metrics),
         "persistence_metrics.json": metrics_to_dict(test_results.persistence),
         "rollout_stability.json": stability_to_dict(test_results.stability),
@@ -539,125 +540,12 @@ def run_summary_metrics(test_results: TestResults) -> dict[str, float]:
     """
     persistence_rmse = {m.name: m.rmse for m in test_results.persistence}
     skills = [skill(m.rmse, persistence_rmse[m.name]) for m in test_results.metrics]
+    valid = [x for x in skills if not math.isnan(x)]
     return {
         "test_rmse": test_results.normalized_rmse,
-        "worst_channel_skill": min(x for x in skills if not math.isnan(x)),
+        "test_normalized_rmse": test_results.normalized_rmse,
+        **({"worst_channel_skill": min(valid)} if valid else {}),
     }
-
-
-# ── Seed ensemble ─────────────────────────────────────────────────
-#
-# `cfg.ensemble_seeds > 1` reruns train + evaluate at cfg.seed + 1 ..
-# cfg.seed + ensemble_seeds - 1 (the primary, seed + 0, is trained by
-# train_and_evaluate itself) and reduces the per-seed results to an
-# EnsembleSpread. No block, family, or hook ever sees a seed — this loop
-# is the only place one is threaded: member i reseeds the global RNG and
-# trains on a config copy at seed + i, which seeds its batch sampler.
-
-
-def _tau_slow_by_channel(arch: dict) -> dict[str, float]:
-    """Flatten describe_dynamics's nested block info to {zone: slowest time
-    constant}.
-
-    Only rc_network blocks carry time constants, so every other family is simply
-    absent from the result.
-    """
-    return {info["zone"]: max(info["network_time_constants_h"])
-            for info in arch["blocks"].values() if "network_time_constants_h" in info}
-
-
-def _build_ensemble_spread(
-    n_seeds: int,
-    per_seed_metrics: list[list[ChannelMetrics]],
-    per_seed_physics: list[Optional[list[ScenarioResult]]],
-    per_seed_tau_slow: list[dict[str, float]],
-) -> EnsembleSpread:
-    """Group each metric's per-seed values under its channel/key and reduce
-    with `spread_stats`. Every list argument has one entry per seed, in the
-    same order (primary first)."""
-    rmse: dict[str, list[float]] = {}
-    for metrics in per_seed_metrics:
-        for m in metrics:
-            rmse.setdefault(m.name, []).append(m.rmse)
-
-    physics: dict[str, list[float]] = {}
-    physics_passed: dict[str, int] = {}
-    for results in per_seed_physics:
-        for r in (results or []):
-            physics.setdefault(r.key, []).append(r.value)
-            physics_passed[r.key] = physics_passed.get(r.key, 0) + int(r.passed)
-
-    tau_slow: dict[str, list[float]] = {}
-    for taus in per_seed_tau_slow:
-        for channel, value in taus.items():
-            tau_slow.setdefault(channel, []).append(value)
-
-    return EnsembleSpread(
-        n_seeds=n_seeds,
-        rmse={k: spread_stats(v) for k, v in rmse.items()},
-        physics={k: spread_stats(v) for k, v in physics.items()},
-        tau_slow={k: spread_stats(v) for k, v in tau_slow.items()},
-        physics_passed=physics_passed,
-    )
-
-
-def _run_ensemble_members(
-    cfg: ModelingConfig,
-    *,
-    train_dfs: list[DataFrame],
-    dev_dfs: list[DataFrame],
-    test_dfs: list[DataFrame],
-    nm_mapping: dict[str, list[str]],
-    norm_stats: dict,
-    grad_masks: dict,
-    synth_cfg: Optional[SynthSpec],
-    freq_s: float,
-    head_stack: Optional[HeadStack],
-    block_spec: Optional[dict[str, dict]],
-    plot_run_dir: Path,
-    primary_dyn_sys,
-    primary_test_results: TestResults,
-) -> EnsembleSpread:
-    """Train `cfg.ensemble_seeds - 1` more models (seeds cfg.seed + 1 ..
-    cfg.seed + ensemble_seeds - 1), score each through the same evaluation
-    path as the primary, and return the spread across the whole ensemble
-    (primary included).
-
-    Quiet and unplotted: only the primary model's weights, plots, and MLflow
-    artifacts are kept (see ModelingConfig.ensemble_seeds) — these extra
-    members exist purely to widen the spread this function returns.
-    """
-    quiet_cfg = replace(cfg, plot=False, progress="silent")
-
-    per_seed_metrics = [primary_test_results.metrics]
-    per_seed_physics = [primary_test_results.physics]
-    per_seed_tau_slow = [_tau_slow_by_channel(describe_dynamics(primary_dyn_sys, cfg))]
-
-    for i in range(1, cfg.ensemble_seeds):
-        if cfg.progress != "silent":
-            print(f"Training ensemble member {i + 1}/{cfg.ensemble_seeds} "
-                  f"(seed={cfg.seed + i})...")
-        # The member's own seed reaches its batch sampler too, not just the global RNG.
-        set_seeds(cfg.seed + i)
-        dyn_sys, _ = fit_dynamics(
-            replace(quiet_cfg, seed=cfg.seed + i),
-            train_dfs=train_dfs, dev_dfs=dev_dfs,
-            nm_mapping=nm_mapping, grad_masks=grad_masks, norm_stats=norm_stats,
-            head_stack=head_stack, block_spec=block_spec, logger=None,
-        )
-        test_results = evaluate_and_plot(
-            cfg=quiet_cfg, dyn_sys=dyn_sys, test_dfs=test_dfs,
-            nm_mapping=nm_mapping, norm_stats=norm_stats,
-            synth_cfg=synth_cfg, freq_s=freq_s,
-            plot_run_dir=plot_run_dir, logger=None, grad_masks=grad_masks,
-        )
-        per_seed_metrics.append(test_results.metrics)
-        per_seed_physics.append(test_results.physics)
-        per_seed_tau_slow.append(_tau_slow_by_channel(describe_dynamics(dyn_sys, cfg)))
-
-    return _build_ensemble_spread(
-        cfg.ensemble_seeds, per_seed_metrics, per_seed_physics, per_seed_tau_slow,
-    )
 
 
 # ── Single full training run ──────────────────────────────────────
@@ -682,25 +570,12 @@ def train_and_evaluate(
     """
     Train one model, evaluate it, plot, and write the reportcard.
 
-    When `cfg.ensemble_seeds > 1`, this also trains that many more models at
-    cfg.seed + 1 .. cfg.seed + ensemble_seeds - 1 (see `_run_ensemble_members`)
-    and reports the spread across all of them. The primary run (this one, at
-    cfg.seed + 0) stays the one whose weights are logged, whose plots are
-    written, and whose reportcard is rendered — the ensemble adds error bars
-    around that one artifact, it does not change what artifact you get.
-
     Returns the run as a `TrainedModel`, its id read off `logger`.
     """
     train_t0 = tic()
-    # Reseed here rather than trust the caller to have left the RNG at
-    # cfg.seed: the ensemble loop below reseeds at cfg.seed + i for i > 0,
-    # and the primary (i = 0) needs the same explicit contract rather than
-    # an implicit "whatever the caller last seeded". A random seed (-1) is
-    # resolved once, here, so every member derives from the same base.
+    # Direct callers can also request a random seed. Record it for replay.
     cfg = replace(cfg, seed=set_seeds(cfg.seed))
-    logger.log_dict({"base_seed": cfg.seed,
-                     "member_seeds": [cfg.seed + i for i in range(cfg.ensemble_seeds)]},
-                    name="seeds.json")
+    logger.log_dict({"seed": cfg.seed}, name="seeds.json")
     dyn_sys, best_dev_loss = fit_dynamics(
         cfg,
         train_dfs=train_dfs, dev_dfs=dev_dfs,
@@ -737,18 +612,17 @@ def train_and_evaluate(
         plot_run_dir=plot_run_dir, logger=logger,
         grad_masks=grad_masks,
     )
-    log_test_results(logger, test_results, nm_mapping)
+    if nm_mapping["U"]:
+        from neurotemplate.metrics.interactive import response_html
+        from neurotemplate.metrics.sensitivity import command_response
+        response = command_response(
+            dyn_sys, train_dfs, nm_mapping, cfg.device, outputs=nm_mapping["Y"],
+            steps=max(1, round(cfg.steps_per_hour)), bounds={}, norm_stats=norm_stats)
+        logger.log_dict(response, name=f"{RESULTS_DIR}/command_response.json")
+        html = response_html(response, nm_mapping["Y"], cfg.steps_per_hour)
+        logger.log_text(html, name=f"{RESULTS_DIR}/command_response.html")
 
-    ensemble = None
-    if cfg.ensemble_seeds > 1:
-        ensemble = _run_ensemble_members(
-            cfg,
-            train_dfs=train_dfs, dev_dfs=dev_dfs, test_dfs=test_dfs,
-            nm_mapping=nm_mapping, norm_stats=norm_stats, grad_masks=grad_masks,
-            synth_cfg=synth_cfg, freq_s=freq_s, head_stack=head_stack,
-            block_spec=block_spec, plot_run_dir=plot_run_dir,
-            primary_dyn_sys=dyn_sys, primary_test_results=test_results,
-        )
+    log_test_results(logger, test_results, nm_mapping)
 
     logger.log_dict(describe_dynamics(dyn_sys, cfg), name=f"{RESULTS_DIR}/architecture.json")
 
@@ -764,7 +638,6 @@ def train_and_evaluate(
             name: {"rows": sum(len(d) for d in dfs), "files": len(dfs)}
             for name, dfs in (("train", train_dfs), ("dev", dev_dfs), ("test", test_dfs))
         },
-        ensemble=ensemble,
     )
     write_reportcard(md, Path(cfg.savedir), logger=logger)
 
@@ -774,5 +647,4 @@ def train_and_evaluate(
         best_dev_loss=best_dev_loss,
         train_time_s=train_time_s,
         test_results=test_results,
-        ensemble=ensemble,
     )

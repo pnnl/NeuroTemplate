@@ -1,74 +1,41 @@
-"""
-Tests for the two behavioural control diagnostics: per-control saturation and
-the reference-band jump audit.
-
-Both exist because pooled comfort numbers cannot see behaviour, so the cases
-here are the ones the pooled numbers get wrong: an actuator pinned at a bound,
-and a band jump the controller ignores.
-"""
+from types import SimpleNamespace
 
 import pytest
 import torch
 
-from neurotemplate.metrics.control import (
-    response_audit,
-)
-
-COOL, HEAT = "cool sp [°C]", "heat sp [°C]"
-ZONE = "zone [°C]"
-U_NAMES = [COOL, HEAT]
-U_LO = torch.tensor([20.0, 15.0])
-U_HI = torch.tensor([26.0, 22.0])
+from neurotemplate.control.reference import reference_response
+from neurotemplate.metrics.interactive import response_html
 
 
-# ── response_audit ───────────────────────────────────────────────
+def test_preview_response_uses_current_command_and_fixed_history():
+    policy = SimpleNamespace(input_keys=["R"], input_map={"R": {"past": 1, "future": 2}},
+                             callable=lambda r: 2 * r[:, 1:2] - r[:, 3:4])
+    refs = torch.tensor([[0., 1., 2., 3.], [4., 3., 2., 1.]])
+    result = reference_response(policy, [([refs], None)],
+                                SimpleNamespace(r_columns=["setpoint"], bands=[]), ["heat"])
+    for k, slope in enumerate([2., 0., -1.]):
+        for side in ["up", "down"]:
+            probe = result[str(k)]["setpoint"][side]
+            assert probe["supported"] == 2
+            assert probe["by_delay"]["heat"] == pytest.approx([slope], abs=1e-5)
+    html = response_html(result, ["heat"], 12, preview=True)
+    assert "Reference preview (minutes)" in html
+    assert "[0.0, 5.0, 10.0]" in html
 
 
-def _jump_case(cool_after: float, heat_after: float, y_after: float):
-    """One window, one band jump at step 3 that leaves the zone too hot.
+def test_crossing_probe_is_excluded_but_real_crossing_still_raises():
+    from neurotemplate.control.policy import _PerStepBounds
+    from torch import nn
 
-    Before the jump the zone sits inside a wide band; the jump narrows the
-    ceiling down past the zone, so the demand is "fall". `y_after` is where
-    the zone ends up two steps later, i.e. whether the loop closed it.
-    """
-    n = 8
-    y = torch.full((1, n, 1), 24.0)
-    y[0, 5:, 0] = y_after
-    ymin = torch.full((1, n, 1), 20.0)
-    ymax = torch.full((1, n, 1), 26.0)
-    ymax[0, 3:, 0] = 23.0            # the jump: ceiling drops below the zone
-    u = torch.zeros(1, n, 2)
-    u[0, :, 0], u[0, :, 1] = 24.0, 18.0
-    u[0, 3:, 0], u[0, 3:, 1] = cool_after, heat_after
-    return y, ymin, ymax, u
-
-
-def _audit(*args):
-    return response_audit(*args, [ZONE], U_NAMES, U_LO, U_HI)
-
-
-def test_a_jump_the_controller_answers():
-    y, ymin, ymax, u = _jump_case(cool_after=21.0, heat_after=18.0,
-                                  y_after=22.0)
-
-    (r,) = _audit(y, ymin, ymax, u)
-
-    assert (r.name, r.direction, r.n_jumps) == (ZONE, "fall", 1)
-    assert r.frac_actuated == 1.0            # the cooling setpoint dropped 3 °C
-    assert r.frac_closed == 1.0              # 24.0 -> 22.0 is the right way
-    assert r.frac_resolved == 1.0            # and 22.0 is inside [20, 23]
-    assert r.mean_du[COOL] == pytest.approx(-3.0)
-    assert r.mean_du[HEAT] == pytest.approx(0.0)
-
-
-def test_a_jump_the_controller_ignores():
-    """The exact silent failure this audit exists for: nothing moves."""
-    y, ymin, ymax, u = _jump_case(cool_after=24.0, heat_after=18.0,
-                                  y_after=24.0)
-
-    (r,) = _audit(y, ymin, ymax, u)
-
-    assert r.frac_actuated == 0.0
-    assert r.frac_closed == 0.0
-    assert r.frac_resolved == 0.0
-    assert r.mean_du[COOL] == pytest.approx(0.0)
+    net = _PerStepBounds(nn.Linear(2, 1), ["u"], {"u": ["low", ["high", -.5]]},
+                         ["u"], torch.zeros(1), torch.ones(1),
+                         {"low": (0, 0, 2, 0), "high": (0, 0, 2, 1)})
+    policy = SimpleNamespace(input_keys=["R"], input_map={"R": {"past": 0, "future": 0}},
+                             callable=net)
+    refs = torch.tensor([[1., 1.5], [2., 4.]])
+    result = reference_response(policy, [([refs], None)],
+                                SimpleNamespace(r_columns=["low", "high"], bands=[]), ["u"])
+    assert result["0"]["low"]["up"]["unsupported"] == 2
+    assert net.steps_taken == 0
+    with pytest.raises(ValueError, match="crosses"):
+        net(torch.tensor([[1.01, 1.5]]))

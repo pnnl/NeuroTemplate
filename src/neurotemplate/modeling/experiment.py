@@ -8,7 +8,6 @@ with the correct labels (e.g., 'train_grad_penalty'). See loss.py for which
 terms are train-only.
 """
 
-import os
 import random
 from datetime import datetime
 from typing import Optional, Union
@@ -71,14 +70,6 @@ def resolve_device(requested: Optional[Union[str, torch.device]] = None) -> torc
     # clears a device an earlier call set.
     torch.set_default_device(None if device.type == "cpu" else device)
     return device
-
-
-def set_threads(threads: Optional[int]) -> None:
-    """Torch's CPU thread count for the rest of the process; None means one per
-    core. Process-wide, which is why each run sets it from its own config rather
-    than any library code deciding it. Importing this package starts OpenMP at
-    one thread (see `neurotemplate/__init__.py`), so None has to ask for the rest."""
-    torch.set_num_threads(os.cpu_count() if threads is None else threads)
 
 
 # ── Build the problem and its batches ────────────────────────────

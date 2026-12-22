@@ -34,3 +34,43 @@ few minutes of steps for one thing: a first model, an RC network for a zone, a
 thermostat, several zones, a first controller, an export, physics checks, a
 controller that pays for energy. The references are `nt docs`, the same text as
 [src/neurotemplate/docs/](src/neurotemplate/docs/).
+
+## CPU batches
+
+Use config names or paths and comma-separated seeds. Each controller config
+must specify its learned plant (`sysid_run_id`).
+
+```sh
+nt model batch --configs lssm nssm rc --seeds 0,1,2 --workers 4 --output comparison
+nt control batch --configs comfort economic --seeds 0,1,2 --workers 4
+```
+
+Each combination of config and seed gets an independent MLflow run, checkpoint,
+reportcard and log. The first command runs nine fits, up to four at once.
+Each training process uses one Torch CPU thread. The worker limit defaults
+to one. Use `-1` for a random seed. Duplicate seeds within a config are
+rejected. Use a Python main guard in scripts.
+
+The output directory must be new and defaults to `batch-<random id>`.
+The batch updates `summary.json` as runs finish. A failed run leaves unrelated
+jobs running and causes a nonzero exit. Ctrl-C stops the pool and records
+unfinished jobs.
+
+For each config with multiple seeds, the batch writes a comparison to
+`summary.md` and the `aggregates` list in `summary.json`. Each metric includes
+its minimum, median, maximum and sample count. Model summaries include channel
+RMSE, physics pass counts and slow thermal time constants where available.
+Only successful runs with finite values contribute. Incomplete groups show
+the number of completed runs out of the requested total. A null unit means
+the metric has no registered unit.
+
+When migrating old YAML files, remove `ensemble_seeds`, `ensemble_workers`,
+`threads` and `batch_known_inputs`. Pass the full seed list to `--seeds` and
+set the concurrency limit with `--workers`. Previously tracked MLflow models
+still load with the retired fields ignored.
+
+Open-loop `nssm` training automatically evaluates the command and disturbance
+networks across time before predicting outputs, independent of worker count.
+Feedback, predicted-output hinges, upstream-driven blocks, custom networks and
+other model families keep the ordinary rollout. See the
+[CPU measurements](src/neurotemplate/docs/cpu-throughput.md) for limitations.
