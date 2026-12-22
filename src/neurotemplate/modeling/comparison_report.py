@@ -1,99 +1,54 @@
 """Three offline HTML documents for a comparison run."""
 from html import escape
 
-import numpy as np
 import pandas as pd
 from plotly.colors import qualitative
-from plotly.offline import get_plotlyjs
-from plotly.subplots import make_subplots
 
 from neurotemplate.metrics.forecast import statistics
+from neurotemplate.metrics.interactive import STYLE, write_plots
 
 
-STYLE = """<!doctype html><meta charset="utf-8"><style>
-body{font:15px system-ui;color:#193342;max-width:1150px;margin:2em auto;padding:0 2em}
-h1{font-size:26px} h2{font-size:18px} summary,select{cursor:pointer;font:inherit;padding:.6em}
-table{border-collapse:collapse;font-variant-numeric:tabular-nums;margin-bottom:1em}
-th,td{text-align:right;padding:.45em 1em;border-bottom:1px solid #dae4eb}
-th:first-child,td:first-child{text-align:left} th{background:#eef5f7}
-a{color:#006e77} details{margin:.4em 0;border:1px solid #dae4eb}
-</style>"""
-
-
-def _plots(path, title, figures):
-    options = "".join(f'<option value="{i}">{escape(label)}</option>'
-                      for i, label in enumerate(figures))
-    specs = ",".join(fig.to_json().replace("<", r"\u003c") for fig in figures.values())
-    path.write_text(STYLE + f"""<h1>{title}</h1>
-<select id="choice">{options}</select><div id="chart"></div>
-<script>{get_plotlyjs()}</script><script>
-const figures = [{specs}], choice = document.getElementById('choice');
-function draw() {{
-  const fig = figures[choice.value];
-  Plotly.react('chart', fig.data, fig.layout, {{responsive:true, scrollZoom:true}});
-}}
-choice.onchange = draw;
-draw();
-</script>""", encoding="utf-8")
-
-
-def _panel(top, bottom, x):
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=.06)
-    fig.update_layout(height=650, template="plotly_white", hovermode="x unified",
-                      legend=dict(orientation="h", y=1.12), margin=dict(t=80))
-    fig.update_yaxes(title_text=top, row=1, col=1)
-    fig.update_yaxes(title_text=bottom, row=2, col=1)
-    fig.update_xaxes(title_text=x, row=2, col=1)
-    return fig
+ERROR_GUIDE = """<p><b>Bias</b> shows whether the model systematically overpredicts (+)
+or underpredicts (−). <b>MAE</b> shows the average size of its errors, regardless of
+direction. <b>RMSE</b> gives greater weight to large errors.</p>
+<ul>
+<li><b>Absolute bias ≈ MAE ≈ RMSE</b> – Errors are consistent in magnitude and direction.</li>
+<li><b>Absolute bias ≪ MAE</b> – Positive and negative errors are cancelling.</li>
+<li><b>RMSE ≫ MAE</b> – Error magnitudes vary considerably, and a few large misses may dominate the score.</li>
+</ul>"""
 
 
 def _trajectories(frame, styles):
-    fig = _panel("Measured and predicted", "Prediction − measurement", "Target time")
+    traces = []
     for run, group in frame.groupby("run", sort=False):
-        x, y, obs = [], [], []
-        for _, window in group.groupby("window"):
-            x.extend([*window.target, None])
-            y.extend([*window.prediction, None])
-            obs.extend([*window.measured, None])
-        if not fig.data:
-            fig.add_scatter(x=x, y=obs, name="Measured", line_color="#26323b", row=1, col=1)
-        style = styles[run]
-        fig.add_scatter(x=x, y=y, **style, row=1, col=1)
-        residual = [a - b if a is not None else None for a, b in zip(y, obs)]
-        fig.add_scatter(x=x, y=residual, **style, showlegend=False, row=2, col=1)
-    return fig
+        x = group.target.tolist()
+        if not traces:
+            traces.append(dict(x=x, y=group.measured, name="Measured", line=dict(color="#26323b")))
+        style = dict(name=styles[run]["name"], legendgroup=run, line=dict(color=styles[run]["color"]))
+        traces.append(dict(x=x, y=group.prediction, **style))
+        traces.append(dict(x=x, y=group.prediction - group.measured, **style,
+                           yaxis="y2", showlegend=False))
+    return traces
 
 
 def _errors(frame, rate, styles):
-    fig = _panel("RMSE", "Signed error · central 80%", "Forecast hours")
+    traces = []
     for run, group in frame.groupby("run", sort=False):
-        series = [(group.prediction, styles[run])]
-        if not fig.data:
-            series.append((group.persistence, dict(name="Persistence", line_color="#667681",
-                                                   legendgroup="baseline")))
-        for values, style in series:
-            error = values - group.measured
-            # A missing prediction invalidates the paired score for that lead.
-            complete = np.isfinite(error).groupby(group.lead).transform("all")
-            error = error.where(complete)
-            by_lead = error.groupby(group.lead)
-            x = by_lead.mean().index / rate
-            fig.add_scatter(x=x, y=np.sqrt((error**2).groupby(group.lead).mean()),
-                            **style, row=1, col=1)
-            color = style["line_color"].lstrip("#")
-            rgb = tuple(int(color[i:i+2], 16) for i in (0, 2, 4))
-            for q in (.1, .9):
-                fig.add_scatter(x=x, y=by_lead.quantile(q), **style, mode="lines",
-                                line_width=0, fill="tonexty" if q == .9 else None,
-                                fillcolor=f"rgba({rgb[0]},{rgb[1]},{rgb[2]},0.10)",
-                                hoverinfo="skip", showlegend=False, row=2, col=1)
-            fig.add_scatter(x=x, y=by_lead.mean(), **style, showlegend=False, row=2, col=1)
-    return fig
+        series = [("", styles[run])]
+        if not traces:
+            series.append(("persistence_", dict(name="Persistence", color="#667681")))
+        for prefix, style in series:
+            for key, label, dash in [("rmse", "RMSE", "solid"), ("mae", "MAE", "dash"),
+                                     ("bias", "Bias", "dot")]:
+                traces.append(dict(x=group.lead / rate, y=group[prefix + key],
+                                   name=f"{style['name']} · {label}",
+                                   line=dict(color=style["color"], dash=dash)))
+    return traces
 
 
-def write_report(folder, rows, profiles, manifest):
+def write_report(folder, rows, profiles, files, settings):
     data = folder / "data"
-    rate = manifest["steps_per_hour"]
+    rate = settings["steps_per_hour"]
     summary, windows, leads = statistics(rows, rate)
     for name, table in [("summary", summary), ("windows", windows), ("metrics", leads)]:
         table.to_csv(data / f"{name}.csv", index=False)
@@ -101,26 +56,31 @@ def write_report(folder, rows, profiles, manifest):
     for i, p in enumerate(profiles):
         run = p["run"]
         styles[run] = dict(name=f"{p['name'] or 'Model'} · {run[:8]}",
-                           legendgroup=run, line_color=qualitative.Dark24[i % 24])
+                           color=qualitative.Dark24[i % 24])
     trajectories = {}
     errors = {}
     body = [STYLE, "<h1>Model comparison</h1>",
-            f"<p>Files {len(manifest['files'])} · Paired windows {windows.window.nunique()} · "
-            f"{manifest['horizon']/rate:g} h horizon · {60/rate:g} min per step</p>",
-            f"<p>{escape(manifest['information'])}</p>",
+            f"<p>Files {len(files)} · Paired windows {windows.window.nunique()} · "
+            f"{settings['horizon_steps']/rate:g} h horizon · "
+            f"{settings['stride_steps']/rate:g} h stride · {60/rate:g} min per step</p>",
+            "<p>Each forecast starts with the last observed output and uses recorded commands "
+            "and disturbances, including any measured future heat.</p>",
             '<a href="trajectories.html">Trajectories</a> · '
             '<a href="forecast_errors.html">Forecast errors</a><h2>Accuracy by output</h2>']
     labels = {run: style["name"] for run, style in styles.items()}
     for i, (output, frame) in enumerate(rows.groupby("output")):
-        errors[output] = _errors(frame, rate, styles)
+        errors[output] = {"": _errors(leads[leads.output == output], rate, styles)}
         for file, group in frame.groupby("file"):
-            trajectories[f"{output} · file {file} · {manifest['files'][file]['source']}"] = _trajectories(group, styles)
+            label = f"{output} · file {file} · {files[file]['source']}"
+            trajectories[label] = {str(origin): _trajectories(window, styles)
+                                   for origin, window in group.groupby("origin")}
         scores = summary[summary.output == output].set_index("run").rename(index=labels).rename_axis(None)
-        table = scores[["rmse", "first_hour_rmse", "final_rmse", "bias", "p95", "skill", "nonfinite"]]
-        table.columns = ["RMSE", "First hour", "Final lead", "Bias", "P95 |error|", "Skill", "Failed samples"]
+        table = scores[["rmse", "mae", "first_hour_rmse", "final_rmse", "bias", "p95", "skill", "nonfinite"]]
+        table.columns = ["RMSE", "MAE", "First hour RMSE", "Final RMSE", "Bias",
+                         "P95 |error|", "Skill", "Failed samples"]
         body.append(f"<details {'open' if i == 0 else ''}><summary>{escape(output)}</summary>"
                     + table.to_html(border=0, na_rep="—", float_format="{:.4g}".format) + "</details>")
-    body.append("<h2>Model profile</h2><p>History, spinup and initialization in rows. "
+    body.append("<h2>Model profile</h2><p>Initialization is the longer of history and spinup. "
                 "Evaluation time is the median CPU batch time per window over three passes.</p>")
     profile = pd.DataFrame(profiles).set_index("run").rename(index=labels)
     profile["channels"] = profile.inputs.map(lambda m: sum(map(len, m.values())))
@@ -134,11 +94,20 @@ def write_report(folder, rows, profiles, manifest):
     body.append("<details><summary>Input roles · Y history, U commands, D disturbances</summary>"
                 + pd.DataFrame(inputs).fillna("—").to_html(border=0) + "</details>")
     body.append("<details><summary>Coverage and source runs</summary>"
-                + pd.DataFrame(manifest["files"]).drop(columns="sha256").to_html(index=False, border=0))
+                + pd.DataFrame(files).to_html(index=False, border=0))
     for p in profiles:
         body.append(f'<p><a href="/#/experiments/{p["experiment"]}/runs/{p["run"]}">'
                     f'{escape(labels[p["run"]])}</a> · {p["run"]}</p>')
     body.append("</details>")
     (folder / "summary.html").write_text("".join(body), encoding="utf-8")
-    _plots(folder / "trajectories.html", "Trajectories · gaps separate forecasts", trajectories)
-    _plots(folder / "forecast_errors.html", "Forecast errors by lead", errors)
+    trajectory_layout = dict(
+        height=650, hovermode="x unified", xaxis=dict(title="Target time", anchor="y2"),
+        yaxis=dict(title="Measured and predicted", domain=[.52, 1]),
+        yaxis2=dict(title="Prediction − measurement", domain=[0, .44]))
+    write_plots(folder / "trajectories.html", "Trajectories", trajectories,
+                trajectory_layout, "Output and file", "Forecast origin")
+    error_layout = dict(height=550, hovermode="x unified", xaxis=dict(title="Forecast hours"),
+                        yaxis=dict(title="Error", rangemode="tozero", zeroline=True,
+                                   zerolinecolor="#26323b", zerolinewidth=2))
+    write_plots(folder / "forecast_errors.html", "Forecast errors by lead", errors,
+                error_layout, "Output", intro=ERROR_GUIDE)

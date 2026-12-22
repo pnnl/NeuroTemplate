@@ -246,7 +246,7 @@ def test_every_path_refuses_data_on_another_timestep(tmp_path, monkeypatch):
     assert not out.exists()
 
 
-def test_compare_trained_runs_without_original_csv(tmp_path, monkeypatch):
+def test_compare_trained_runs_on_explicit_data(tmp_path, monkeypatch):
     from neurotemplate.modeling.cli.compare import publish
     from neurotemplate.modeling.load import resolve_artifacts_dir
 
@@ -271,18 +271,24 @@ def test_compare_trained_runs_without_original_csv(tmp_path, monkeypatch):
     second = train_model(cfg, config_path=str(tmp_path / "modeling.yaml"))
     path.rename(tmp_path / "moved.csv")
     ids = [first.run_id, second.run_id]
-    run = publish(ids, horizon="1h")
-    folder = resolve_artifacts_dir(None, run) / "comparison"
-    manifest = json.loads((folder / "data/manifest.json").read_text())
-    assert manifest["runs"] == ids
-    assert manifest["windows"][0]["origin"] == str(make_raw_df().index[5])
-    assert manifest["profiles"][1]["spinup"] == 6
-    for name in ["summary.html", "trajectories.html", "forecast_errors.html",
-                 "data/forecasts.csv", "data/metrics.csv", "data/windows.csv"]:
-        assert (folder / name).is_file()
+    test = tmp_path / "new.csv"
+    make_raw_df(582).drop(columns="sec_elapsed").to_csv(test)
     from neurotemplate.modeling.compare import compare_runs
-    manifest["windows"] = manifest["windows"][:1]
-    manifest["windows"][0]["event_mask"] = [True] + [False] * 11
-    rows, _, replay, _ = compare_runs(ids[::-1], schedule=manifest)
-    assert replay["windows"] == manifest["windows"]
-    assert (rows.event == (rows.lead == 1)).all()
+    rows, _, _, settings = compare_runs(ids, [test])
+    assert settings["stride_steps"] == settings["horizon_steps"] == 288
+    assert rows.window.nunique() == 2 and rows.lead.max() == 288
+
+    run = publish(ids, [test, tmp_path / "moved.csv"], horizon="1h", stride="30m")
+    folder = resolve_artifacts_dir(None, run) / "comparison"
+    assert {p.name for p in (folder / "data").iterdir()} == {
+        "forecasts.csv", "metrics.csv", "summary.csv", "windows.csv"}
+    rows = pd.read_csv(folder / "data/forecasts.csv")
+    assert set(rows.run) == set(ids)
+    assert rows.groupby(["file", "run"]).origin.nunique().tolist() == [95, 95, 24, 24]
+    assert rows.origin.iloc[0] == str(make_raw_df().index[5])
+    assert rows.groupby(["run", "output", "window"]).size().eq(12).all()
+    assert "30m" in (folder / "summary.html").read_text()
+    assert "Forecast origin" in (folder / "trajectories.html").read_text()
+    assert "Absolute bias" in (folder / "forecast_errors.html").read_text()
+    assert "mae" in pd.read_csv(folder / "data/metrics.csv")
+    assert mlflow.get_run(run).data.params["stride_steps"] == "6"

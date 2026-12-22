@@ -1,22 +1,12 @@
 import pytest
 
-from neurotemplate.modeling.compare import common_windows, comparison_data
 
-
-def test_only_complete_common_windows():
-    starts, eligible = common_windows(20, 5, 3, 3, [([3, 12], 7), ([5, 11], 6)])
-    assert starts == [5, 12] and eligible == 10
-    assert common_windows(8, 5, 4, 1, []) == ([], 3)
-
-
-def test_mismatched_data_requires_override(monkeypatch, tmp_path):
-    monkeypatch.setattr("neurotemplate.modeling.compare.resolve_artifacts_dir", lambda _, run: run)
-    monkeypatch.setattr("neurotemplate.modeling.compare.saved_records", lambda run: {run: None})
-    with pytest.raises(ValueError, match="different datasets.*--test"):
-        comparison_data(["a", "b"], None)
-    path = tmp_path / "test.csv"
-    path.write_text("test")
-    assert comparison_data(["a", "b"], [str(path)])[0][1] == str(path)
+def test_compare_requires_test_csv(monkeypatch, capsys):
+    from neurotemplate.modeling.cli.compare import main
+    monkeypatch.setattr("sys.argv", ["compare", "a", "b"])
+    with pytest.raises(SystemExit):
+        main()
+    assert "--test" in capsys.readouterr().err
 
 
 def test_transition_alignment_and_integrated_heat():
@@ -47,30 +37,15 @@ def test_forecast_errors_keep_bad_windows_visible():
     assert scores.worst_window.item() == 1
     assert scores.rmse.item() == pytest.approx((59 / 6)**.5)
     assert leads.bias.tolist() == [1.5, 2.5, 3.5]
+    rows.loc[:2, "prediction"] = -1.
+    scores, _, leads = statistics(rows, 1)
+    assert scores.mae.item() == 2.5
+    assert leads.mae.tolist() == [1.5, 2.5, 3.5]
+    assert leads.bias.tolist() == [.5, 1.5, 2.5]
     rows.loc[4, "prediction"] = float("inf")
     scores, _, _ = statistics(rows, 12)
     assert scores.nonfinite.item() == 1 and scores.rmse.isna().all()
     assert scores.first_hour_rmse.isna().all()
-
-
-def test_manifest_reorders_files_and_refuses_changed_or_incomplete_targets():
-    import pandas as pd
-    from neurotemplate.modeling.compare import manifest_starts
-
-    frame = pd.DataFrame(index=pd.date_range("2026-05-01", periods=8, freq="5min"))
-    mask = [True, False, False]
-    schedule = dict(horizon=3, outputs=["room"], steps_per_hour=12,
-                    files=[dict(id=0, sha256="a"), dict(id=1, sha256="b")],
-                    windows=[dict(file=0, first_target=str(frame.index[4]),
-                                  origin=str(frame.index[3]), event_mask=mask)])
-    args = ([frame, frame], ["room"], 3, 12)
-    requested = manifest_starts(schedule, [("b",), ("a",)], *args)
-    assert requested == {"a": {4: mask}, "b": {}}
-    assert common_windows(8, 3, 3, 3, [], requested["a"])[0] == [4]
-    with pytest.raises(ValueError, match="Cannot honor"):
-        common_windows(6, 3, 3, 3, [], requested["a"])
-    with pytest.raises(ValueError, match="changed"):
-        manifest_starts(schedule, [("b",), ("changed",)], *args)
 
 
 def test_comparison_uses_origin_commands_and_disturbances_for_lead_one():

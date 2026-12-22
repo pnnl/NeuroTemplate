@@ -404,42 +404,33 @@ belongs in your prep script.
 Run from the project with the source MLflow store.
 
 ```bash
-nt model compare RUN_A RUN_B RUN_C
-nt model compare RUN_A RUN_B --test data/october.csv --horizon 24h --name october
+nt model compare RUN_A RUN_B RUN_C --test data/october.csv
+nt model compare RUN_A RUN_B --test data/a.csv data/b.csv --horizon 6h --stride 1h --name hourly
 ```
 
-Every new model run saves its test CSVs and forecast windows under
-`evaluation/`, even with plotting disabled. These artifacts include the
-test records, so use a tracking store appropriate for those data. The
-default comparison checks file contents irrespective of order or path.
-For different datasets or older runs without these records, supply
-`--test` followed by one or more common CSVs. The saved model and hooks
-must still load in this version.
+Supply one or more test CSVs. Each checkpoint must load with its saved hooks
+and use the same sampling interval. The CSVs must include all required inputs
+and outputs. Comparison reloads each model with its own history, spinup and
+training normalization and scores shared outputs at identical forecast leads.
 
-Each run keeps its own history, spinup and training normalization. Comparison
-replays the checkpoints from common cutoffs inside the shared predicted
-rows, scoring only complete windows and shared outputs. It uses the shortest
-saved horizon unless overridden and the smallest stride up to that horizon.
-With explicit data, all rows after the longest initialization are eligible.
+The forecast horizon and time between origins each default independently to
+24 hours, regardless of the training settings. Both must be whole multiples
+of the timestep. Each file starts after the longest initialization. Only
+complete windows are scored and no forecast crosses a file boundary.
 Lead one ends one interval after the last observed value. Commands and
 disturbances apply at interval start. Shift endpoint heat measurements back
 one row within each file before using them as a drive. Recorded future
 inputs make these diagnostic replays.
 
-To repeat a schedule, add `--starts manifest.json` using a prior comparison's
-manifest. It can contain a subset of the windows. The same file contents,
-outputs, cadence and complete eligible targets are required. An optional
-`event_mask` per window is a list of booleans in lead order, carried into
-the `event` column of forecasts.csv for downstream analysis. Null means
-no event labels. The main plots and scores always cover all paired targets.
-
 Open the new run in the MLflow experiment `model_comparisons`. Under
 `comparison/`, start with `summary.html` and select an output. Open
-`trajectories.html` for predictions and residuals or `forecast_errors.html`
-for RMSE and signed error by lead. Download the HTML files together to
-use the links and interactive plots offline if the UI blocks scripts.
-The data folder contains the manifest, paired values, per-window and
-per-lead scores, and a separate continuous rollout per file. A blank
+`trajectories.html` to inspect one origin at a time with aligned residuals.
+`forecast_errors.html` shows RMSE, MAE and signed bias at each lead across
+all origins. Color identifies the model and line style identifies the metric.
+Download the HTML files together to use the links and interactive plots
+offline if the UI blocks scripts. The data folder contains paired forecasts,
+summary scores, per-window scores with signed error growth per hour and
+per-lead scores. Overlapping forecasts count separately. A blank
 first-hour score means the horizon does not cover an hour. Skill is
 one minus RMSE divided by persistence RMSE and is unavailable for an
 exact persistence baseline.

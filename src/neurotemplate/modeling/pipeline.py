@@ -256,9 +256,6 @@ def evaluate_and_plot(
     pred = test_out["yn"][:, cfg.history_steps:-1, :]
     true = test_out["Y"][:, cfg.history_steps:, :]
     metrics = per_channel_metrics(pred, true, nm_mapping["Y"])
-    if logger is not None:
-        from neurotemplate.modeling.evaluation import save_evaluation
-        save_evaluation(logger, cfg, test_dfs, nm_mapping["Y"], pred.cpu().numpy())
     # RMSE alone cannot see a model that has stopped responding to its inputs
     # and is emitting a ramp; compare the rollout's shape to the truth's too.
     unavailable = []

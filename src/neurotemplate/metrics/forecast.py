@@ -30,21 +30,25 @@ def statistics(rows, rate):
             window_scores[i] = score
             hours = (w.target - w.origin).dt.total_seconds() / 3600
             windows.append(dict(output=output, run=run, window=i, origin=w.origin.iloc[0],
-                                count=len(e), rmse=score, endpoint=e.iloc[-1],
+                                count=len(e), rmse=score, mae=np.mean(np.abs(e.to_numpy())),
+                                endpoint=e.iloc[-1],
                                 trend_per_hour=trend(e, hours), nonfinite=int(e.isna().sum()),
                                 persistence_rmse=rmse(baseline.loc[w.index])))
         for lead, group in frame.groupby("lead"):
             e = error.loc[group.index]
+            ref = baseline.loc[group.index].to_numpy()
             leads.append(dict(output=output, run=run, lead=lead, count=len(e), rmse=rmse(e),
-                              bias=np.mean(e.to_numpy()), nonfinite=int(e.isna().sum()),
-                              persistence_rmse=rmse(baseline.loc[group.index])))
+                              mae=np.mean(np.abs(e.to_numpy())), bias=np.mean(e.to_numpy()),
+                              nonfinite=int(e.isna().sum()), persistence_rmse=rmse(ref),
+                              persistence_mae=np.mean(np.abs(ref)), persistence_bias=np.mean(ref)))
         failed = int(error.isna().sum())
         first = error[frame.lead <= rate]
         last = error[frame.lead == frame.lead.max()]
         score, ref = rmse(error), rmse(baseline)
         worst = max(window_scores, key=lambda i: (not np.isfinite(window_scores[i]), window_scores[i]))
         summary.append(dict(output=output, run=run, count=len(error), nonfinite=failed,
-                            rmse=score, bias=np.mean(error.to_numpy()), final_rmse=rmse(last),
+                            rmse=score, mae=np.mean(np.abs(error.to_numpy())),
+                            bias=np.mean(error.to_numpy()), final_rmse=rmse(last),
                             first_hour_rmse=rmse(first) if len(first) and frame.lead.max() >= rate else None,
                             p95=np.percentile(error.abs(), 95), peak=error.abs().max(),
                             worst_window=worst, skill=1 - score / ref if ref else None))
