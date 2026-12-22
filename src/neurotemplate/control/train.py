@@ -41,7 +41,7 @@ from neurotemplate.control.windows import (
 )
 from neurotemplate.control.controller import build_controller, describe_controller
 from neurotemplate.control.policy import check_schedules
-from neurotemplate.metrics.sensitivity import command_response, command_sensitivity
+from neurotemplate.metrics.sensitivity import command_sensitivity
 from neurotemplate.control.closed_loop import (
     build_closed_loop, build_control_loss, build_problem, power_term,
 )
@@ -212,21 +212,15 @@ def train_control(cfg: ControlConfig,
         write_reportcard(md, Path(cfg.savedir), logger=logger)
         log_control_results(logger, results)
         if results.reference_response:
-            from neurotemplate.control.reference import plot_response
-            path = Path(cfg.savedir) / "reference_response.png"
-            plot_response(results.reference_response, path)
-            logger.log_artifact(path, artifact_path=RESULTS_DIR)
+            from neurotemplate.metrics.interactive import response_html
+            html = response_html(results.reference_response, nm_mapping["U"], cfg.steps_per_hour,
+                                 preview=True)
+            logger.log_text(html, name=f"{RESULTS_DIR}/reference_response.html")
         logger.log_dict(objective_to_dict(balance, power_diag, notes,
                                           trained_balance),
                         name=f"{RESULTS_DIR}/objective_diagnostics.json")
         logger.log_dict({c.column: c.zero_share for c in sensitivity},
                         name=f"{RESULTS_DIR}/command_sensitivity.json")
-
-        response = command_response(
-            dyn_sys, train_dfs, nm_mapping, cfg.device, outputs=objective.regulated or nm_mapping["Y"],
-            steps=min(cfg.horizon_steps, max(1, round(cfg.steps_per_hour))),
-            bounds=cfg.control_bounds, norm_stats=norm_stats)
-        logger.log_dict(response, name=f"{RESULTS_DIR}/command_response.json")
 
         write_run_summary(
             logger, stage="control", config_path=config_path, cfg=cfg,

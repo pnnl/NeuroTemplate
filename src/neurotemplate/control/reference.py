@@ -43,23 +43,3 @@ def reference_response(policy, issued, objective, commands):
             evaluate, current, lower.expand_as(current), upper.expand_as(current),
             names, commands, feasible)
     return response
-
-
-def plot_response(response, path):
-    import matplotlib.pyplot as plt
-
-    fig, axes = plt.subplots(len(response["0"]), 1, squeeze=False,
-                             figsize=(8, 3 * len(response["0"])), layout="constrained")
-    for ax, name in zip(axes[:, 0], response["0"]):
-        for side, style in [("up", "-"), ("down", "--")]:
-            rows = [step[name][side]["by_delay"] for step in response.values()]
-            for command in sorted(set().union(*rows)):
-                ax.plot(range(len(rows)), [r.get(command, [None])[0] for r in rows],
-                        style, marker=".", label=f"{command} ({side})")
-        ax.set(title=name, xlabel="Preview (steps)", ylabel="Command / reference slope")
-        if ax.lines:
-            ax.legend()
-        else:
-            ax.text(.5, .5, "No supported probes", ha="center")
-    fig.savefig(path)
-    plt.close(fig)

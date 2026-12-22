@@ -253,9 +253,13 @@ def test_compare_trained_runs_on_explicit_data(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     first, policy, path = _surrogate_then_policy(tmp_path, "mlp", FIXTURES / "nt_model.py")
     results = resolve_artifacts_dir(None, policy.run_id) / "results"
-    commands = json.loads((results / "command_response.json").read_text())
+    model_results = resolve_artifacts_dir(None, first.run_id) / "results"
+    commands = json.loads((model_results / "command_response.json").read_text())
+    assert commands["steps"] == 12
+    assert "Delay after command" in (model_results / "command_response.html").read_text()
+    assert not (results / "command_response.json").exists()
     references = json.loads((results / "control_metrics.json").read_text())["reference_response"]
-    assert (results / "reference_response.png").exists()
+    assert (results / "reference_response.html").exists()
     for probes in [commands["response"], references["0"]]:
         assert probes
         for sides in probes.values():

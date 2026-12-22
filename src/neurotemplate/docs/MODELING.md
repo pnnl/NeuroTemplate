@@ -361,6 +361,25 @@ Test error is measured on the excitation in your data, which is rarely
 where a controller will drive the plant. The rollout and physics sections
 are the better guide to a surrogate for control.
 
+### Model response to commands
+
+For models with command inputs, open `results/command_response.html` on
+the model training run. Select a command and output to see the mean change
+in output per unit of command at each delay over the next hour (rounded to
+the nearest timestep, at least one step). The plot and `command_response.json`
+cover every command and output of the primary model, even with plotting off.
+
+Training samples up to 256 histories across training files. Up and down
+pulses change the current command by 1% of its observed training range,
+shortened at the limits. Subsequent commands and disturbances hold their
+original current values as the model feeds its predictions back. Unsupported
+probes are excluded from the mean and counted in the JSON. The JSON also
+gives the number of histories sampled from each file in training order.
+
+To check specific control bounds directly, call
+`metrics.sensitivity.command_response(system, frames, mapping, device,
+outputs=["Zone"], steps=12, bounds=cfg.control_bounds, norm_stats=stats)`.
+
 ## Preparing the record
 
 The loader allows **10 seconds of jitter per interval** by default. A

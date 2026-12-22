@@ -76,7 +76,7 @@ def _verdict_section(results, balance: Optional[ObjectiveBalance],
     else:
         lines = ["- **Comfort unavailable** because a command or comfort outcome was nonfinite."]
     if results.reference_response:
-        lines.append(f"- Reference sensitivity by preview step in `{RESULTS_DIR}/reference_response.png`.")
+        lines.append(f"- Reference sensitivity by preview time in `{RESULTS_DIR}/reference_response.html`.")
     elif arch["family"] == "mpc":
         lines.append("- Reference sensitivity unavailable for MPC.")
     elif "R" not in arch["inputs"]:
@@ -89,7 +89,8 @@ def _verdict_section(results, balance: Optional[ObjectiveBalance],
     for s in sensitivity or []:
         if s.zero_share >= INSENSITIVE_AT:
             lines.append(f"- ⚠️ Zero one-step autograd gradient for `{s.column}` on "
-                         f"{s.zero_share * 100:.0f}% of sampled windows. See command_response.json for delayed effects.")
+                         f"{s.zero_share * 100:.0f}% of sampled windows. "
+                         f"See `{RESULTS_DIR}/command_response.html` on the model run for delayed effects.")
     if arch.get("solves"):
         capped = sum(n >= arch["max_iters"] for n in arch["solves"]) / len(arch["solves"])
         if capped > 0:

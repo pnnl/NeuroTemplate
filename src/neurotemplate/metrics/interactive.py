@@ -17,13 +17,13 @@ a{color:#006e77} details{margin:.4em 0;border:1px solid #dae4eb}
 </style>"""
 
 
-def write_plots(path, title, groups, layout, first, second="", intro=""):
+def plot_html(title, groups, layout, first, second="", intro=""):
     """Each group maps a second selector label to the traces for that view."""
     options = "".join(f'<option value="{i}">{escape(label)}</option>'
                       for i, label in enumerate(groups))
     views = [list(group.items()) for group in groups.values()]
     spec = json.dumps([views, layout], cls=PlotlyJSONEncoder).replace("<", r"\u003c")
-    path.write_text(STYLE + f"""<h1>{title}</h1>{intro}
+    return STYLE + f"""<h1>{title}</h1>{intro}
 <label>{first} <select id="choice">{options}</select></label>
 <label {'' if second else 'hidden'}>{second} <select id="detail"></select></label>
 <div id="chart"></div>
@@ -45,4 +45,38 @@ function selectGroup() {{
 choice.onchange = selectGroup;
 detail.onchange = draw;
 selectGroup();
-</script>""", encoding="utf-8")
+</script>"""
+
+
+def response_html(response, outputs, rate, *, preview=False):
+    """Model responses store delays together. Policy probes store one result per preview offset."""
+    if preview:
+        title, first, second = "Controller response to references", "Reference", "Command"
+        axis = "Reference preview (minutes)"
+        inputs = response["0"]
+        times = [int(offset) * 60 / rate for offset in response]
+    else:
+        title, first, second = "Model response to commands", "Command", "Output"
+        axis = "Delay after command (minutes)"
+        inputs = response["response"]
+        times = [step * 60 / rate for step in range(1, response["steps"] + 1)]
+
+    groups = {}
+    for name in inputs:
+        groups[name] = {}
+        for output in outputs:
+            traces = []
+            for side, dash in [("up", "solid"), ("down", "dash")]:
+                if preview:
+                    values = [step[name][side]["by_delay"].get(output, [None])[0]
+                              for step in response.values()]
+                else:
+                    values = inputs[name][side]["by_delay"].get(output, [None] * len(times))
+                traces.append(dict(x=times, y=values, mode="lines+markers",
+                                   name=side.capitalize(), line=dict(dash=dash)))
+            groups[name][output] = traces
+    layout = dict(height=500, hovermode="x unified", xaxis=dict(title=axis),
+                  yaxis=dict(title=f"{second} change per {first.lower()} unit", rangemode="tozero"))
+    return plot_html(title, groups, layout, first, second,
+                     intro="<p>Up and down show mean slopes for increases and decreases. "
+                           "Gaps indicate no supported probes.</p>")

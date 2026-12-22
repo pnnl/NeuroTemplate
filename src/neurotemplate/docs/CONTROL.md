@@ -396,7 +396,10 @@ reportcard. These are instruments, read against a previous run or the best plan.
   holding the rest of the policy window fixed. Preview zero is now. Up and
   down probes use 1% of the observed reference range, clipped to that range.
   Crossed bands are excluded. Constant references have no supported probes.
-  See `results/reference_response.png` and the counts in `control_metrics.json`.
+  Choose a reference and a command in `results/reference_response.html`
+  to see the response by preview time in minutes. Probe counts are in
+  `control_metrics.json`. For delayed model responses to commands, see
+  `results/command_response.html` on the model training run.
   These local slopes describe the controller, not the plant.
 
 **On demand, `nt control gap --run_id <run>`:** the policy beside the best open-loop plan on the same
@@ -456,19 +459,3 @@ results, _ = evaluate_closed_loop(cfg, sysid_cfg, cl_system, test_dfs,
 # one entry per weight a power term names
 results.energy.weighted_energy["Tariff"]
 ```
-
-### Model response to commands
-
-Control training saves `command_response.json`. Each entry gives the mean
-one-sided numerical slope in output units per command unit, starting at
-delay one and continuing for up to an hour within the training horizon.
-Up and down use separate pulses of 1% of the available command range,
-shortened at limits. Only the current command changes. Subsequent inputs
-hold their original current values and the surrogate feeds its predictions
-back. The report includes window counts in training file order and excludes
-unsupported probes from each mean. This measures model response only.
-
-For a direct check, call `metrics.sensitivity.command_response(system, frames,
-mapping, device, outputs=["Zone"], steps=12, bounds=cfg.control_bounds,
-norm_stats=stats)`. The underlying `numerical_sensitivity` accepts a function
-from current inputs to batched predictions by delay and output.

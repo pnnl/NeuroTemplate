@@ -5,7 +5,7 @@ import pandas as pd
 from plotly.colors import qualitative
 
 from neurotemplate.metrics.forecast import statistics
-from neurotemplate.metrics.interactive import STYLE, write_plots
+from neurotemplate.metrics.interactive import STYLE, plot_html
 
 
 ERROR_GUIDE = """<p><b>Bias</b> shows whether the model systematically overpredicts (+)
@@ -104,10 +104,10 @@ def write_report(folder, rows, profiles, files, settings):
         height=650, hovermode="x unified", xaxis=dict(title="Target time", anchor="y2"),
         yaxis=dict(title="Measured and predicted", domain=[.52, 1]),
         yaxis2=dict(title="Prediction − measurement", domain=[0, .44]))
-    write_plots(folder / "trajectories.html", "Trajectories", trajectories,
-                trajectory_layout, "Output and file", "Forecast origin")
+    html = plot_html("Trajectories", trajectories, trajectory_layout, "Output and file", "Forecast origin")
+    (folder / "trajectories.html").write_text(html, encoding="utf-8")
     error_layout = dict(height=550, hovermode="x unified", xaxis=dict(title="Forecast hours"),
                         yaxis=dict(title="Error", rangemode="tozero", zeroline=True,
                                    zerolinecolor="#26323b", zerolinewidth=2))
-    write_plots(folder / "forecast_errors.html", "Forecast errors by lead", errors,
-                error_layout, "Output", intro=ERROR_GUIDE)
+    html = plot_html("Forecast errors by lead", errors, error_layout, "Output", intro=ERROR_GUIDE)
+    (folder / "forecast_errors.html").write_text(html, encoding="utf-8")

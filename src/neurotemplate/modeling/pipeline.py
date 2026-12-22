@@ -751,6 +751,16 @@ def train_and_evaluate(
         plot_run_dir=plot_run_dir, logger=logger,
         grad_masks=grad_masks,
     )
+    if nm_mapping["U"]:
+        from neurotemplate.metrics.interactive import response_html
+        from neurotemplate.metrics.sensitivity import command_response
+        response = command_response(
+            dyn_sys, train_dfs, nm_mapping, cfg.device, outputs=nm_mapping["Y"],
+            steps=max(1, round(cfg.steps_per_hour)), bounds={}, norm_stats=norm_stats)
+        logger.log_dict(response, name=f"{RESULTS_DIR}/command_response.json")
+        html = response_html(response, nm_mapping["Y"], cfg.steps_per_hour)
+        logger.log_text(html, name=f"{RESULTS_DIR}/command_response.html")
+
     log_test_results(logger, test_results, nm_mapping)
 
     ensemble = None

@@ -3,10 +3,11 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from neurotemplate.control.reference import reference_response, plot_response
+from neurotemplate.control.reference import reference_response
+from neurotemplate.metrics.interactive import response_html
 
 
-def test_preview_response_uses_current_command_and_fixed_history(tmp_path):
+def test_preview_response_uses_current_command_and_fixed_history():
     policy = SimpleNamespace(input_keys=["R"], input_map={"R": {"past": 1, "future": 2}},
                              callable=lambda r: 2 * r[:, 1:2] - r[:, 3:4])
     refs = torch.tensor([[0., 1., 2., 3.], [4., 3., 2., 1.]])
@@ -17,8 +18,9 @@ def test_preview_response_uses_current_command_and_fixed_history(tmp_path):
             probe = result[str(k)]["setpoint"][side]
             assert probe["supported"] == 2
             assert probe["by_delay"]["heat"] == pytest.approx([slope], abs=1e-5)
-    plot_response(result, tmp_path / "response.png")
-    assert (tmp_path / "response.png").is_file()
+    html = response_html(result, ["heat"], 12, preview=True)
+    assert "Reference preview (minutes)" in html
+    assert "[0.0, 5.0, 10.0]" in html
 
 
 def test_crossing_probe_is_excluded_but_real_crossing_still_raises():
