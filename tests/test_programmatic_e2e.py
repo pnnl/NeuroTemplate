@@ -244,3 +244,55 @@ def test_every_path_refuses_data_on_another_timestep(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match=wrong):
         export_cli.policy_main()
     assert not out.exists()
+
+
+def test_compare_trained_runs_on_explicit_data(tmp_path, monkeypatch):
+    from neurotemplate.modeling.cli.compare import publish
+    from neurotemplate.modeling.load import resolve_artifacts_dir
+
+    monkeypatch.chdir(tmp_path)
+    first, policy, path = _surrogate_then_policy(tmp_path, "mlp", FIXTURES / "nt_model.py")
+    results = resolve_artifacts_dir(None, policy.run_id) / "results"
+    model_results = resolve_artifacts_dir(None, first.run_id) / "results"
+    commands = json.loads((model_results / "command_response.json").read_text())
+    assert commands["steps"] == 12
+    assert "Delay after command" in (model_results / "command_response.html").read_text()
+    assert not (results / "command_response.json").exists()
+    references = json.loads((results / "control_metrics.json").read_text())["reference_response"]
+    assert (results / "reference_response.html").exists()
+    for probes in [commands["response"], references["0"]]:
+        assert probes
+        for sides in probes.values():
+            for side in ("up", "down"):
+                assert sides[side]["supported"] + sides[side]["unsupported"] > 0
+    # The control fixture rewrites plant.csv with extra reference columns.
+    make_raw_df(160).drop(columns="sec_elapsed").rename_axis("timestamp").to_csv(path)
+    write_data_file(tmp_path, path)
+    cfg = load_config(tmp_path / "modeling.yaml", ModelingConfig, {
+        "iters": 2, "location": mlflow.get_tracking_uri(), "spinup": "30m",
+        "savedir": str(tmp_path / "second"),
+    })
+    second = train_model(cfg, config_path=str(tmp_path / "modeling.yaml"))
+    path.rename(tmp_path / "moved.csv")
+    ids = [first.run_id, second.run_id]
+    test = tmp_path / "new.csv"
+    make_raw_df(582).drop(columns="sec_elapsed").to_csv(test)
+    from neurotemplate.modeling.compare import compare_runs
+    rows, _, _, settings = compare_runs(ids, [test])
+    assert settings["stride_steps"] == settings["horizon_steps"] == 288
+    assert rows.window.nunique() == 2 and rows.lead.max() == 288
+
+    run = publish(ids, [test, tmp_path / "moved.csv"], horizon="1h", stride="30m")
+    folder = resolve_artifacts_dir(None, run) / "comparison"
+    assert {p.name for p in (folder / "data").iterdir()} == {
+        "forecasts.csv", "metrics.csv", "summary.csv", "windows.csv"}
+    rows = pd.read_csv(folder / "data/forecasts.csv")
+    assert set(rows.run) == set(ids)
+    assert rows.groupby(["file", "run"]).origin.nunique().tolist() == [95, 95, 24, 24]
+    assert rows.origin.iloc[0] == str(make_raw_df().index[5])
+    assert rows.groupby(["run", "output", "window"]).size().eq(12).all()
+    assert "30m" in (folder / "summary.html").read_text()
+    assert "Forecast origin" in (folder / "trajectories.html").read_text()
+    assert "Absolute bias" in (folder / "forecast_errors.html").read_text()
+    assert "mae" in pd.read_csv(folder / "data/metrics.csv")
+    assert mlflow.get_run(run).data.params["stride_steps"] == "6"

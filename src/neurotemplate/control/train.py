@@ -141,9 +141,8 @@ def train_control(cfg: ControlConfig,
     if cfg.progress != "silent":
         for c in sensitivity:
             if c.zero_share == 1.0:
-                print(f"WARNING: the surrogate's outputs never move with {c.column!r} "
-                      "in any recorded window (an exact zero gradient); a controller "
-                      "cannot learn or plan that command.")
+                print(f"WARNING: zero one-step autograd gradient for {c.column!r} "
+                      "in all sampled windows.")
 
     trains = cfg.policy != "mpc"   # MPC plans through the surrogate; nothing to train
     policy_node = build_controller(cfg, sysid_cfg, nm_mapping, norm_stats, dyn_node)
@@ -216,6 +215,11 @@ def train_control(cfg: ControlConfig,
         )
         write_reportcard(md, Path(cfg.savedir), logger=logger)
         log_control_results(logger, results)
+        if results.reference_response:
+            from neurotemplate.metrics.interactive import response_html
+            html = response_html(results.reference_response, nm_mapping["U"], cfg.steps_per_hour,
+                                 preview=True)
+            logger.log_text(html, name=f"{RESULTS_DIR}/reference_response.html")
         logger.log_dict(objective_to_dict(balance, power_diag, notes,
                                           trained_balance),
                         name=f"{RESULTS_DIR}/objective_diagnostics.json")

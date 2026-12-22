@@ -1,0 +1,72 @@
+import pytest
+
+
+def test_compare_requires_test_csv(monkeypatch, capsys):
+    from neurotemplate.modeling.cli.compare import main
+    monkeypatch.setattr("sys.argv", ["compare", "a", "b"])
+    with pytest.raises(SystemExit):
+        main()
+    assert "--test" in capsys.readouterr().err
+
+
+def test_transition_alignment_and_integrated_heat():
+    import pandas as pd
+    from neurotemplate.modeling.ladder import zone_series
+    frame = pd.DataFrame(dict(temp=[20.] * 5, command=[2., 0, 0, 0, 0],
+                              weather=[2., 0, 0, 0, 0], meter=[0, 2., 0, 0, 0]))
+    for every in [1, 2]:
+        s = zone_series(frame, "temp", "weather", ["command", "meter"], ("meter",),
+                        every, every / 12)
+        assert s.inputs[:, 0].equal(s.inputs[:, 1])
+        assert s.ambient.equal(s.inputs[:, 0])
+        assert s.inputs[:, 1].sum() * s.dt_h == pytest.approx(2 / 12)
+
+
+def test_forecast_errors_keep_bad_windows_visible():
+    import numpy as np
+    import pandas as pd
+    from neurotemplate.metrics.forecast import statistics
+    lead = np.tile([1, 2, 3], 2)
+    origins = pd.to_datetime(["2026-01-01"] * 3 + ["2026-01-02"] * 3)
+    rows = pd.DataFrame(dict(run="run", output="zone", window=np.repeat([0, 1], 3),
+                             origin=origins, target=origins + pd.to_timedelta(lead, unit="h"),
+                             lead=lead, prediction=[1., 1., 1., 2., 4., 6.],
+                             measured=0., persistence=1.))
+    scores, windows, leads = statistics(rows, 1)
+    assert windows.trend_per_hour.tolist() == [0., 2.]
+    assert scores.worst_window.item() == 1
+    assert scores.rmse.item() == pytest.approx((59 / 6)**.5)
+    assert leads.bias.tolist() == [1.5, 2.5, 3.5]
+    rows.loc[:2, "prediction"] = -1.
+    scores, _, leads = statistics(rows, 1)
+    assert scores.mae.item() == 2.5
+    assert leads.mae.tolist() == [1.5, 2.5, 3.5]
+    assert leads.bias.tolist() == [.5, 1.5, 2.5]
+    rows.loc[4, "prediction"] = float("inf")
+    scores, _, _ = statistics(rows, 12)
+    assert scores.nonfinite.item() == 1 and scores.rmse.isna().all()
+    assert scores.first_hour_rmse.isna().all()
+
+
+def test_comparison_uses_origin_commands_and_disturbances_for_lead_one():
+    import pandas as pd
+    import torch
+    from control_fixtures import make_sysid_cfg
+    from neurotemplate.modeling.compare import forecast
+    from neurotemplate.modeling.dynamics import _rollout_system
+
+    class Pulse(torch.nn.Module):
+        def forward(self, y, u, d):
+            return u[:, -1] + d[:, -1]
+
+    cfg = make_sysid_cfg(history_steps=2)
+    frame = pd.DataFrame({"temp": [0.] * 4, "seconds": [0, 300, 600, 900],
+                          "command": [0., 2., 0., 0.], "weather": [0., 3., 0., 0.],
+                          "meter": [0., 0., 2., 0.]})
+    # Endpoint heat is aligned in preprocessing, as documented for --test.
+    frame["heat"] = frame.meter.shift(-1, fill_value=0.)
+    for drive in ["command", "heat"]:
+        mapping = {"Y": ["temp"], "U": [drive], "D": ["weather"], "t": ["seconds"]}
+        model = _rollout_system(Pulse(), cfg, mapping)
+        pred, _ = forecast(model, cfg, mapping, [frame], horizon=2)
+        assert pred[0, :, 0].tolist() == [5., 0.]

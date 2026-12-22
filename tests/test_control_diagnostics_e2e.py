@@ -1,4 +1,4 @@
-"""Check that closed-loop scores include band jumps and tariff-weighted energy."""
+"""Check that closed-loop scores include reference probes and tariff-weighted energy."""
 
 from neurotemplate.control.closed_loop import build_closed_loop
 from neurotemplate.control.pipeline import evaluate_closed_loop
@@ -8,7 +8,7 @@ from control_fixtures import (
 )
 
 
-def test_closed_loop_scores_band_jumps_and_tariff():
+def test_closed_loop_scores_references_and_tariff():
     s = full_setup(losses={**BAND_LOSSES, "cost": POWER_LOSSES["cost"]},
                    gains={**BAND_GAINS, "cost": 1.0},
                    reference_scale={TARIFF: TARIFF_SCALE})
@@ -17,8 +17,4 @@ def test_closed_loop_scores_band_jumps_and_tariff():
     cl = build_closed_loop(s["dyn_node"], policy, cfg, sysid_cfg)
     results, _ = evaluate_closed_loop(cfg, sysid_cfg, cl, [s["frame"]], nm, ns)
     assert set(results.energy.weighted_energy) == {TARIFF}
-    assert results.response
-    for r in results.response:
-        assert r.n_jumps > 0
-        assert 0.0 <= r.frac_actuated <= 1.0
-        assert r.mean_span >= 1
+    assert TARIFF in results.reference_response["0"]

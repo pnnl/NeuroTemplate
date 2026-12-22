@@ -43,10 +43,10 @@ from neurotemplate.common.data_utils import (
 )
 from neurotemplate.modeling.experiment import fit_dynamics, set_seeds
 from neurotemplate.modeling.heads import HeadStack, RegressionHead
+from neurotemplate.metrics.keys import MetricLog
 from neurotemplate.metrics.rollout import (
     ChannelMetrics,
     RolloutStability,
-    metric_key,
     metrics_to_dict,
     per_channel_metrics,
     rollout_stability,
@@ -59,6 +59,7 @@ from neurotemplate.modeling.dynamics import describe_dynamics, fill_spinup
 from neurotemplate.modeling.plotting import plot_predictions, plot_synthetic
 from neurotemplate.metrics.model_card import render_reportcard as _render_reportcard
 from neurotemplate.metrics.whiteness import Whiteness, whiteness, whiteness_to_dict
+from neurotemplate.metrics.whiteness import record_whiteness
 from neurotemplate.metrics.physics import (
     ReadoutSummary,
     ScenarioOutcome,
@@ -180,6 +181,7 @@ class TestResults:
     persistence: list[ChannelMetrics] = field(default_factory=list)
     # Whiteness of the one-step-ahead residuals, per continuous Y channel.
     whiteness: list[Whiteness] = field(default_factory=list)
+    unavailable: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -245,7 +247,12 @@ def evaluate_and_plot(
     metrics = per_channel_metrics(pred, true, nm_mapping["Y"])
     # RMSE alone cannot see a model that has stopped responding to its inputs
     # and is emitting a ramp; compare the rollout's shape to the truth's too.
-    stability = rollout_stability(pred, true, nm_mapping["Y"])
+    unavailable = []
+    stability = []
+    if pred.shape[1] >= 2:
+        stability = rollout_stability(pred, true, nm_mapping["Y"], freq_s)
+    else:
+        unavailable.append("Rollout shape unavailable (1 target per window, need 2).")
 
     # Persistence sees exactly what the rollout sees at its start — the
     # seeded history — and holds the last of it. Same span, same units.
@@ -258,10 +265,17 @@ def evaluate_and_plot(
                            dtype=pred.dtype, device=pred.device)
     normalized_rmse = ((pred - true) / stretch).pow(2).mean().sqrt().item()
 
-    # A residual that never varies has nothing to test.
     residuals = one_step_residuals(cfg, dyn_sys, test_dfs, nm_mapping)
-    white = [whiteness(residuals[:, i], name, freq_s)
-             for i, name in enumerate(nm_mapping["Y"]) if residuals[:, i].std() > 0]
+    white = []
+    for i, name in enumerate(nm_mapping["Y"]):
+        records = {key: values[:, i] for key, values in residuals.items()}
+        result, files = record_whiteness(records, name, freq_s)
+        if result is not None:
+            white.append(result)
+        for key, info in files.items():
+            if "reason" in info:
+                unavailable.append(f"Whiteness unavailable for {name}, file {key} "
+                                   f"(n={info['n']}), {info['reason']}.")
 
     # Physics assertions on synthetic states the recorded data never visits.
     # The verdicts are the point; the figures are for when one surprises you.
@@ -285,7 +299,7 @@ def evaluate_and_plot(
         physics_steps=None if outcome is None else synth_steps(cfg, freq_s),
         readouts=None if outcome is None else outcome.readouts,
         persistence=persistence,
-        whiteness=white,
+        whiteness=white, unavailable=unavailable,
     )
 
 
@@ -294,14 +308,11 @@ _ONE_STEP_BATCH = 4096
 
 
 def one_step_residuals(cfg, dyn_sys, test_dfs: list[DataFrame],
-                       nm_mapping: dict[str, list[str]]) -> np.ndarray:
-    """[n, ny] one-step-ahead prediction errors over the test split, in
-    physical units and time order: every step seeded from the recorded
-    history before it and predicted one step ahead. Files are concatenated;
-    the one seam per file is noise to the whiteness tests."""
+                       nm_mapping: dict[str, list[str]]) -> dict:
+    """One-step errors keyed by test file index, in physical units."""
     data = get_sw_dict_multi(dfs=test_dfs, cfg=cfg, nm_mapping=nm_mapping,
                              steps=cfg.history_steps + 1, stride=1)
-    data.pop("source_idx")
+    source = data.pop("source_idx").cpu().numpy()
     n = data["Y"].shape[0]
     errors = []
     with torch.no_grad():
@@ -309,7 +320,9 @@ def one_step_residuals(cfg, dyn_sys, test_dfs: list[DataFrame],
             out = dyn_sys({k: v[start:start + _ONE_STEP_BATCH] for k, v in data.items()})
             h = cfg.history_steps
             errors.append((out["yn"][:, h, :] - out["Y"][:, h, :]).cpu().numpy())
-    return np.concatenate(errors)
+    pooled = np.concatenate(errors)
+    return {frame.attrs.get("path") or str(i): pooled[source == i]
+            for i, frame in enumerate(test_dfs)}
 
 
 def trained_heads(dyn_sys, norm_stats: dict) -> Optional[HeadStack]:
@@ -430,7 +443,7 @@ def render_reportcard(
         stability=test_results.stability,
         physics=test_results.physics,
         physics_steps=test_results.physics_steps,
-        whiteness=test_results.whiteness,
+        whiteness=test_results.whiteness, unavailable=test_results.unavailable,
         persistence=test_results.persistence,
         nm_mapping=nm_mapping,
         head_stack=head_stack,
@@ -467,18 +480,20 @@ def log_test_results(
         return
 
     persistence_rmse = {m.name: m.rmse for m in test_results.persistence}
-    flat: dict[str, float] = {"test_rmse": test_results.normalized_rmse}
+    flat = {"test_rmse": test_results.normalized_rmse,
+            "test_normalized_rmse": test_results.normalized_rmse}
+    rows = MetricLog()
     for m in test_results.metrics:
-        safe = metric_key(m.name)
-        flat[f"test_{safe}_rmse"] = m.rmse
-        flat[f"persistence_{safe}_rmse"] = persistence_rmse[m.name]
-        channel_skill = skill(m.rmse, persistence_rmse[m.name])
-        if not math.isnan(channel_skill):
-            flat[f"test_{safe}_skill"] = channel_skill
+        baseline = persistence_rmse[m.name]
+        rows.add("test_", m.name, "Y", "_rmse", m.rmse, "physical")
+        rows.add("persistence_", m.name, "Y", "_rmse", baseline, "physical")
+        score = skill(m.rmse, baseline)
+        rows.add("test_", m.name, "Y", "_skill", None if math.isnan(score) else score, "1")
     for st in test_results.stability:
-        flat[f"test_{metric_key(st.name)}_drift_ratio"] = st.drift_ratio
+        rows.add("test_", st.name, "Y", "_error_trend_per_hour", st.error_trend_per_hour,
+                 "physical/hour")
     for w in test_results.whiteness:
-        flat[f"test_{metric_key(w.name)}_white"] = float(w.white)
+        rows.add("test_", w.name, "Y", "_white", float(w.white), "1")
     if test_results.physics is not None:
         # One gate number to sort a leaderboard by, plus per-(scenario, channel)
         # detail — so a channel someone does not care about can be excluded from
@@ -488,12 +503,15 @@ def log_test_results(
         )
         flat["physics_checks_total"] = float(len(test_results.physics))
         for r in test_results.physics:
-            key = metric_key(r.key)
-            flat[f"physics_{key}"] = r.value
-            flat[f"physics_{key}_passed"] = float(r.passed)
+            rows.add("physics_", r.channel, "physics", "", r.value, "scenario", scenario=r.name)
+            rows.add("physics_", r.channel, "physics", "_passed", float(r.passed), "1",
+                     scenario=r.name)
 
-    logger.log_metrics(flat)
+    mapping = {}
+    logger.log_metrics(rows.allocate(flat, mapping))
+    logger.log_dict(mapping, name=f"{RESULTS_DIR}/metric_keys.json")
     results = {
+        "unavailable.json": {"diagnostics": test_results.unavailable},
         "test_metrics.json": metrics_to_dict(test_results.metrics),
         "persistence_metrics.json": metrics_to_dict(test_results.persistence),
         "rollout_stability.json": stability_to_dict(test_results.stability),
@@ -517,9 +535,11 @@ def run_summary_metrics(test_results: TestResults) -> dict[str, float]:
     """
     persistence_rmse = {m.name: m.rmse for m in test_results.persistence}
     skills = [skill(m.rmse, persistence_rmse[m.name]) for m in test_results.metrics]
+    valid = [x for x in skills if not math.isnan(x)]
     return {
         "test_rmse": test_results.normalized_rmse,
-        "worst_channel_skill": min(x for x in skills if not math.isnan(x)),
+        "test_normalized_rmse": test_results.normalized_rmse,
+        **({"worst_channel_skill": min(valid)} if valid else {}),
     }
 
 
@@ -587,6 +607,16 @@ def train_and_evaluate(
         plot_run_dir=plot_run_dir, logger=logger,
         grad_masks=grad_masks,
     )
+    if nm_mapping["U"]:
+        from neurotemplate.metrics.interactive import response_html
+        from neurotemplate.metrics.sensitivity import command_response
+        response = command_response(
+            dyn_sys, train_dfs, nm_mapping, cfg.device, outputs=nm_mapping["Y"],
+            steps=max(1, round(cfg.steps_per_hour)), bounds={}, norm_stats=norm_stats)
+        logger.log_dict(response, name=f"{RESULTS_DIR}/command_response.json")
+        html = response_html(response, nm_mapping["Y"], cfg.steps_per_hour)
+        logger.log_text(html, name=f"{RESULTS_DIR}/command_response.html")
+
     log_test_results(logger, test_results, nm_mapping)
 
     logger.log_dict(describe_dynamics(dyn_sys, cfg), name=f"{RESULTS_DIR}/architecture.json")

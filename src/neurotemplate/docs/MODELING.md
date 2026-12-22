@@ -353,13 +353,32 @@ threshold.
   surrogate. A small equilibrium drift after an honest attempt is worth
   noting and moving past. What the other outputs did in each scenario is in
   `results/readout_channels.json`.
-- **Rollout**: channels whose rollout ramps (monotone, unlike the truth) or
-  drifts more than twice the truth's own drift. A model that has stopped
-  responding to its inputs emits a ramp that a short window's error hides.
+- **Rollout** flags channels that ramp while the observations do not.
+  The stability artifact includes descriptive endpoint movement and the
+  signed slope of prediction minus observation in channel units per hour.
 
 Test error is measured on the excitation in your data, which is rarely
 where a controller will drive the plant. The rollout and physics sections
 are the better guide to a surrogate for control.
+
+### Model response to commands
+
+For models with command inputs, open `results/command_response.html` on
+the model training run. Select a command and output to see the mean change
+in output per unit of command at each delay over the next hour (rounded to
+the nearest timestep, at least one step). The plot and `command_response.json`
+cover every command and output of the primary model, even with plotting off.
+
+Training samples up to 256 histories across training files. Up and down
+pulses change the current command by 1% of its observed training range,
+shortened at the limits. Subsequent commands and disturbances hold their
+original current values as the model feeds its predictions back. Unsupported
+probes are excluded from the mean and counted in the JSON. The JSON also
+gives the number of histories sampled from each file in training order.
+
+To check specific control bounds directly, call
+`metrics.sensitivity.command_response(system, frames, mapping, device,
+outputs=["Zone"], steps=12, bounds=cfg.control_bounds, norm_stats=stats)`.
 
 ## Preparing the record
 
@@ -398,6 +417,47 @@ application directory, its channel list is grouped by `data.yaml`'s roles
 training, `nt data ladder` and `nt data thermostat` report a thermal zone's network and
 thermostat (see "rc_network"). All are advice, not checks. Deriving or shifting a column
 belongs in your prep script.
+
+## Compare saved models
+
+Run from the project with the source MLflow store.
+
+```bash
+nt model compare RUN_A RUN_B RUN_C --test data/october.csv
+nt model compare RUN_A RUN_B --test data/a.csv data/b.csv --horizon 6h --stride 1h --name hourly
+```
+
+Supply one or more test CSVs. Each checkpoint must load with its saved hooks
+and use the same sampling interval. The CSVs must include all required inputs
+and outputs. Comparison reloads each model with its own history, spinup and
+training normalization and scores shared outputs at identical forecast leads.
+
+The forecast horizon and time between origins each default independently to
+24 hours, regardless of the training settings. Both must be whole multiples
+of the timestep. Each file starts after the longest initialization. Only
+complete windows are scored and no forecast crosses a file boundary.
+Lead one ends one interval after the last observed value. Commands and
+disturbances apply at interval start. Shift endpoint heat measurements back
+one row within each file before using them as a drive. Recorded future
+inputs make these diagnostic replays.
+
+Open the new run in the MLflow experiment `model_comparisons`. Under
+`comparison/`, start with `summary.html` and select an output. Open
+`trajectories.html` to inspect one origin at a time with aligned residuals.
+`forecast_errors.html` shows RMSE, MAE and signed bias at each lead across
+all origins. Color identifies the model and line style identifies the metric.
+Download the HTML files together to use the links and interactive plots
+offline if the UI blocks scripts. The data folder contains paired forecasts,
+summary scores, per-window scores with signed error growth per hour and
+per-lead scores. Overlapping forecasts count separately. A blank
+first-hour score means the horizon does not cover an hour. Skill is
+one minus RMSE divided by persistence RMSE and is unavailable for an
+exact persistence baseline.
+
+For one release `test_rmse` aliases the unitless `test_normalized_rmse`.
+Use `metrics.get("test_normalized_rmse", metrics.get("test_rmse"))` to
+read either generation. Channel RMSEs retain physical units. The
+`results/metric_keys.json` artifact maps tracking keys to raw labels.
 
 ## Rescoring, scripting
 

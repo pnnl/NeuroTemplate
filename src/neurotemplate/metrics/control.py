@@ -1,7 +1,7 @@
 """
 Closed-loop control metrics in physical units.
 
-Four groups, kept separate because they answer different questions and have
+Three groups, kept separate because they answer different questions and have
 different units:
 
   - ComfortMetrics — per controlled channel: how often, how badly, and in
@@ -10,18 +10,6 @@ different units:
     looked like.
   - ActuationMetrics — per control input: how hard it worked and how much of
     the evaluation it spent pinned at a bound.
-  - JumpResponse   — whether the loop actually reacted when the reference band
-    moved, which the pooled comfort numbers cannot see.
-
-The last two exist because pooled comfort scores are silent about behaviour:
-a controller that pins one of its two actuators at a bound most of the time
-can score *better* on violation rate than one that does not.
-
-Neither carries a verdict on its own. Time on a bound is not evidence of a
-fault — a setpoint held at its least-aggressive limit while nothing is demanded
-of it produces exactly the same number as one that is stuck. What separates
-those two is whether the loop moved when the reference band asked it to, which
-is what JumpResponse measures. Read them together.
 
 Everything here is a pure function over already-denormalized tensors. The
 pipeline does the denormalization and the hook calls; this module only does
@@ -98,7 +86,7 @@ class ActuationMetrics:
     `frac_at_min` / `frac_at_max` are the cheapest diagnostic in this module.
     They say how much of the evaluation each control spent against a limit,
     which no comfort statistic reports — but they do not say whether that was
-    wrong. Pair them with `JumpResponse` before concluding anything.
+    wrong.
     """
     name: str
     mean_value: float      # mean commanded value
@@ -111,33 +99,6 @@ class ActuationMetrics:
     u_max: float
     frac_forced: float = 0.0       # share of steps whose limits meet: no choice was left
     frac_beyond_data: float = 0.0  # share of commands outside the training record's range
-
-
-@dataclass
-class JumpResponse:
-    """The loop's answer to reference-band step changes, one demand direction.
-
-    A band jump that leaves the controlled channel outside the new band is a
-    request the controller either answers or ignores. Pooled violation rates
-    cannot tell those apart — a policy can score well by sitting still
-    somewhere lucky — so each jump is scored on three separate things:
-
-      actuated — some control moved on the same step as the jump
-      closed   — the channel then moved in the demanded direction
-      resolved — the channel was inside the band by the end of the segment
-
-    `mean_du` breaks the reaction down per control input, which is what names
-    the actuator that is not pulling its weight.
-    """
-    name: str                   # controlled channel
-    direction: str              # "rise" (channel below band) or "fall" (above)
-    n_jumps: int
-    frac_actuated: float
-    frac_closed: float
-    frac_resolved: float
-    mean_move: float            # mean signed channel movement over the segment
-    mean_span: float            # mean steps scored per jump, i.e. the horizon
-    mean_du: dict[str, float]   # mean signed Δcommand per control input
 
 
 @beartype
@@ -336,126 +297,6 @@ def actuation_metrics(
     return results
 
 
-def _band_jumps(lo: torch.Tensor, hi: torch.Tensor) -> list[int]:
-    """Steps at which the band moved, for one (window, channel) pair.
-
-    Read off the band itself, so a sampled band, an occupancy schedule and a
-    recorded setpoint are audited the same way.
-
-    A band that changes at *every* step — a continuously varying reference
-    rather than a piecewise-constant one — leaves no segment to score, and
-    `response_audit` then reports nothing rather than reporting noise.
-    """
-    changed = (lo[1:] != lo[:-1]) | (hi[1:] != hi[:-1])
-    return (changed.nonzero().flatten() + 1).tolist()
-
-
-@beartype
-def response_audit(
-    y: torch.Tensor,
-    ymin: torch.Tensor,
-    ymax: torch.Tensor,
-    u: torch.Tensor,
-    channel_names: list[str],
-    u_names: list[str],
-    u_min: torch.Tensor,
-    u_max: torch.Tensor,
-) -> list[JumpResponse]:
-    """Score every reference-band step change that left the channel out of band.
-
-    Args:
-        y/ymin/ymax: [batch, time, n_ctrl] controlled channel and its band, in
-            physical units.
-        u:      [batch, time, nu] commanded controls in physical units.
-        u_min/u_max: actuation bounds in physical units, used to size the step
-            that counts as the controller having reacted.
-
-    Each jump is scored over the segment that follows it — up to the next jump,
-    or the end of the window. That keeps the horizon parameter-free: the
-    question is whether the loop answered the request before the request
-    changed again.
-
-    Returns one JumpResponse per (channel, direction) that had at least one
-    such jump, so an empty list means the band never moved the channel out of
-    its own band and there was nothing to audit.
-    """
-    if not (y.shape == ymin.shape == ymax.shape):
-        raise ValueError(
-            f"Shape mismatch: y {tuple(y.shape)}, ymin {tuple(ymin.shape)}, "
-            f"ymax {tuple(ymax.shape)}"
-        )
-    if y.ndim != 3 or u.ndim != 3:
-        raise ValueError("Expected 3D [batch, time, n] tensors")
-    if y.shape[:2] != u.shape[:2]:
-        raise ValueError(
-            f"y and u must share batch/time; got {tuple(y.shape[:2])} vs "
-            f"{tuple(u.shape[:2])}"
-        )
-    if len(channel_names) != y.shape[-1] or len(u_names) != u.shape[-1]:
-        raise ValueError(
-            f"Name lists must match tensor widths: {len(channel_names)} vs "
-            f"n_ctrl={y.shape[-1]}, {len(u_names)} vs nu={u.shape[-1]}"
-        )
-
-    y, ymin, ymax, u = (t.detach().cpu() for t in (y, ymin, ymax, u))
-    du_tol = SATURATION_TOL * (u_max.detach().cpu() - u_min.detach().cpu())
-    n_windows, n_steps, _ = y.shape
-
-    # (channel, direction) -> list of per-jump records.
-    hits: dict[tuple[str, str], list[dict]] = {}
-    for w in range(n_windows):
-        for c, name in enumerate(channel_names):
-            lo, hi = ymin[w, :, c], ymax[w, :, c]
-            jumps = _band_jumps(lo, hi)
-            for n, i in enumerate(jumps):
-                end = jumps[n + 1] - 1 if n + 1 < len(jumps) else n_steps - 1
-                if end <= i:
-                    continue
-                y_at, y_end = float(y[w, i, c]), float(y[w, end, c])
-                lo_i, hi_i = float(lo[i]), float(hi[i])
-                if lo_i <= y_at <= hi_i:
-                    continue  # the jump asked for nothing
-                direction = "rise" if y_at < lo_i else "fall"
-                sign = 1.0 if direction == "rise" else -1.0
-                du = u[w, i, :] - u[w, i - 1, :]
-                # A one-sided band has no width to scale by; any move the
-                # right way counts.
-                width = hi_i - lo_i
-                move_tol = SATURATION_TOL * width if math.isfinite(width) else 0.0
-                hits.setdefault((name, direction), []).append({
-                    "actuated": bool((du.abs() > du_tol).any()),
-                    "closed": sign * (y_end - y_at) > move_tol,
-                    "resolved": (float(ymin[w, end, c]) <= y_end
-                                 <= float(ymax[w, end, c])),
-                    "move": y_end - y_at,
-                    "span": float(end - i),
-                    "du": du,
-                })
-
-    def mean_of(rows: list[dict], key: str) -> float:
-        return sum(float(r[key]) for r in rows) / len(rows)
-
-    results = []
-    for name in channel_names:                 # stable, name-then-direction order
-        for direction in ("rise", "fall"):
-            rows = hits.get((name, direction))
-            if not rows:
-                continue
-            mean_du = torch.stack([r["du"] for r in rows]).mean(dim=0)
-            results.append(JumpResponse(
-                name=name,
-                direction=direction,
-                n_jumps=len(rows),
-                frac_actuated=mean_of(rows, "actuated"),
-                frac_closed=mean_of(rows, "closed"),
-                frac_resolved=mean_of(rows, "resolved"),
-                mean_move=mean_of(rows, "move"),
-                mean_span=mean_of(rows, "span"),
-                mean_du={n: float(mean_du[j]) for j, n in enumerate(u_names)},
-            ))
-    return results
-
-
 @beartype
 def comfort_to_dict(metrics: list[ComfortMetrics]) -> dict:
     """JSON-serializable comfort metrics (for MLflow / disk)."""
@@ -468,11 +309,3 @@ def actuation_to_dict(metrics: list[ActuationMetrics]) -> dict:
     """JSON-serializable actuation metrics (for MLflow / disk)."""
     return {m.name: {k: v for k, v in asdict(m).items() if k != "name"}
             for m in metrics}
-
-
-@beartype
-def response_to_dict(responses: list[JumpResponse]) -> dict:
-    """JSON-serializable band-jump audit (for MLflow / disk)."""
-    return {f"{r.name} | {r.direction}": {k: v for k, v in asdict(r).items()
-                                          if k not in ("name", "direction")}
-            for r in responses}

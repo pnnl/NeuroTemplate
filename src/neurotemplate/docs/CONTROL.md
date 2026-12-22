@@ -363,7 +363,7 @@ A trained policy is one forward pass per step and MPC is a solve, so the choice 
 
 ## What every run reports
 
-`control_reportcard.md` opens with a verdict: comfort, the band-jump response, and a warning
+`control_reportcard.md` opens with a verdict: comfort and a warning
 for each check below that fired.
 The rest reports exceptions rather than inventories; each instrument's full
 output is a JSON file in the run's `results/` folder, and the headline
@@ -372,12 +372,10 @@ reportcard. These are instruments, read against a previous run or the best plan.
 
 **Before training:**
 
-- **Command sensitivity**: per command, the share of recorded windows where
-  the surrogate's next outputs do not move with it at all (an exact zero
-  gradient: a saturated clamp, a dead unit, a command the model ignores). A
-  surrogate with no gradient path to its commands at all (numpy, `.detach()`,
-  an integer op inside it) is refused: nothing can be trained or planned
-  through it.
+- **Command connectivity** retains the share of sampled histories with zero
+  one-step autograd gradient across all lags and outputs. Gradient-based
+  control requires a path to U. A softened hinge can carry a gradient
+  even while the actual output stays flat.
 - **Objective balance**: each term's share of the objective on one real
   batch, with a warning when one term outweighs the rest combined. It is
   taken at the starting point, so it says a term is present, not that it is
@@ -393,10 +391,16 @@ reportcard. These are instruments, read against a previous run or the best plan.
 
 - **Actuation**: mean step change per control, and time spent at each
   bound.
-- **Band-jump response**: for every step change in a band that left an
-  output out of band, whether a control moved, whether the output
-  followed, and whether it got back in. Pooled violation rates can rank
-  controllers backwards on exactly this.
+- **Reference sensitivity** for learned policies. Each curve shows the mean
+  change in the current command per unit change in one reference sample,
+  holding the rest of the policy window fixed. Preview zero is now. Up and
+  down probes use 1% of the observed reference range, clipped to that range.
+  Crossed bands are excluded. Constant references have no supported probes.
+  Choose a reference and a command in `results/reference_response.html`
+  to see the response by preview time in minutes. Probe counts are in
+  `control_metrics.json`. For delayed model responses to commands, see
+  `results/command_response.html` on the model training run.
+  These local slopes describe the controller, not the plant.
 
 **On demand, `nt control gap --run_id <run>`:** the policy beside the best open-loop plan on the same
 test windows, term by term, written to the run's `results/control_gap.md`. The plan is a free command per

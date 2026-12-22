@@ -7,7 +7,7 @@ output of every instrument in the run's `results/` folder.
 
 Sections (in order):
 
-  Verdict      — comfort, band-jump response, and a warning for each check
+  Verdict      — comfort and a warning for each check
                  that fired (a dead power gradient, a command the surrogate
                  ignores, MPC solves at the cap)
   Controller   — family, size, window and bounds, identical entries grouped;
@@ -18,11 +18,7 @@ Sections (in order):
                  energy and effort on one line each
   Actuation    — per command, or only the ones parked or idle when there are
                  many
-  Band jumps   — did the loop react when the reference moved
   Hyperparameters — one line
-
-Only the ignored band jump is a verdict on the controller. Time at a bound is reported, not judged: a setpoint parked at its
-least-aggressive limit while nothing is asked of it is correct control.
 
 `render_gap_report` is the card `nt control gap` writes: the controller beside the
 best open-loop plan.
@@ -44,8 +40,6 @@ from neurotemplate.metrics.model_card import MAX_ROWS, WORST_ROWS
 
 from neurotemplate._typing import beartype
 
-#: A band-jump request neither actuated nor answered this often is "largely ignored".
-IGNORED_BELOW = 0.5
 #: A command whose surrogate gradient is zero this often cannot be learned.
 INSENSITIVE_AT = 0.5
 #: Below this share of power steps passing no gradient, the clamp is not worth a line.
@@ -81,35 +75,22 @@ def _verdict_section(results, balance: Optional[ObjectiveBalance],
                  f"{worst.mean_exceedance:.4g}."]
     else:
         lines = ["- **Comfort unavailable** because a command or comfort outcome was nonfinite."]
-    if results.response:
-        jumps = sum(r.n_jumps for r in results.response)
-
-        def share(attr: str) -> float:
-            return sum(getattr(r, attr) * r.n_jumps for r in results.response) / jumps
-        lines.append(f"- **Band jumps:** {jumps} requests; actuated on "
-                     f"{share('frac_actuated') * 100:.0f}%, moved the right way on "
-                     f"{share('frac_closed') * 100:.0f}%, back in band on "
-                     f"{share('frac_resolved') * 100:.0f}%.")
-        # A controller that acted ahead of the jump need not move on its step, so
-        # a request counts as ignored only if the channel did not answer it either.
-        ignored = [r for r in results.response
-                   if r.frac_actuated < IGNORED_BELOW and r.frac_closed < IGNORED_BELOW]
-        if ignored:
-            lines.append("- ⚠️ Requests largely ignored: " + _names(
-                [f"{r.name} / {r.direction} ({r.frac_actuated * 100:.0f}% actuated, "
-                 f"{r.frac_closed * 100:.0f}% moved the right way)"
-                 for r in ignored], quote=False) + " (Band jumps).")
+    if results.reference_response:
+        lines.append(f"- Reference sensitivity by preview time in `{RESULTS_DIR}/reference_response.html`.")
+    elif arch["family"] == "mpc":
+        lines.append("- Reference sensitivity unavailable for MPC.")
+    elif "R" not in arch["inputs"]:
+        lines.append("- Reference sensitivity unavailable. The policy reads no reference input.")
     else:
-        lines.append("- **Band jumps:** none left a channel outside its band, so the "
-                     "response is untested; a test reference whose band steps tests it.")
+        lines.append("- Reference sensitivity unavailable. No policy windows were probed.")
     if power is not None and power.frac_dead > DEAD_POWER_AT:
         lines.append(f"- ⚠️ No gradient through power on {power.frac_dead * 100:.0f}% of "
                      "scored steps: a clamp on the power path (Objective).")
     for s in sensitivity or []:
         if s.zero_share >= INSENSITIVE_AT:
-            lines.append(f"- ⚠️ The surrogate ignores `{s.column}` on "
-                         f"{s.zero_share * 100:.0f}% of recorded windows: its gradient is "
-                         "zero there, so no controller can learn or plan it.")
+            lines.append(f"- ⚠️ Zero one-step autograd gradient for `{s.column}` on "
+                         f"{s.zero_share * 100:.0f}% of sampled windows. "
+                         f"See `{RESULTS_DIR}/command_response.html` on the model run for delayed effects.")
     if arch.get("solves"):
         capped = sum(n >= arch["max_iters"] for n in arch["solves"]) / len(arch["solves"])
         if capped > 0:
@@ -351,32 +332,6 @@ def _actuation_section(results) -> str:
     return _section("Actuation", "\n".join(body))
 
 
-# ── Band jumps ────────────────────────────────────────────────────
-
-
-def _response_section(results) -> Optional[str]:
-    """Pooled violation ranked two real controllers backwards once: 16.6% vs
-    17.9%, and the better-scoring one reacted to none of the band jumps that
-    demanded cooling. This is the audit that tells them apart."""
-    if not results.response:
-        return None
-    rows = sorted(results.response, key=lambda r: r.frac_actuated)
-    shown = rows if len(rows) <= MAX_ROWS else rows[:WORST_ROWS]
-    body = ["Each band step that left a channel outside the new band, scored until the "
-            "next one: did a command move on that step, did the channel then move the "
-            "demanded way, and was it back in band by the end.\n"]
-    if len(shown) < len(rows):
-        body[0] += f"The {len(shown)} least actuated of {len(rows)}.\n"
-    body += ["| Channel | Demand | Jumps | Actuated | Right way | Back in band | "
-             "Largest Δ command |", "|---|---|---:|---:|---:|---:|---|"]
-    for r in shown:
-        name, du = max(r.mean_du.items(), key=lambda kv: abs(kv[1]))
-        body.append(f"| `{r.name}` | {r.direction} | {r.n_jumps} | "
-                    f"{r.frac_actuated * 100:.0f}% | {r.frac_closed * 100:.0f}% | "
-                    f"{r.frac_resolved * 100:.0f}% | `{name}` {du:+.3g} |")
-    return _section("Band jumps", "\n".join(body))
-
-
 def _hyperparameters_line(cfg) -> str:
     return _section("Hyperparameters", (
         f"lr {cfg.lr} · batch {cfg.batch_size} · {cfg.iters} steps · "
@@ -431,8 +386,5 @@ def render_control_reportcard(
         _comfort_section(results),
     ]
     parts.append(_actuation_section(results))
-    response = _response_section(results)
-    if response is not None:
-        parts.append(response)
     parts.append(_hyperparameters_line(cfg))
     return "\n".join(parts)

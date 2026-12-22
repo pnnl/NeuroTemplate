@@ -257,7 +257,8 @@ def _print_ladder_card(zone: ThermalZone, selection, record: list[dict],
         p = ("—" if parent is None else
              _p_text(ladder.lr_p_value(fits[parent].log_likelihood, fits[parent].n_params,
                                        fit.log_likelihood, fit.n_params)))
-        white = _p_text(ladder.ljung_box(fit.innovations, lags))
+        probability = ladder.ljung_box(fit.innovations, lags)
+        white = _p_text(probability) if probability is not None else "n/a"
         scores = [ladder.rollout_rmse(
             fit.network, fit.values, zone.series(raw, fit.network, 1, fine_h),
             horizon=round(LADDER_HORIZON_H / fine_h), burn_in=round(LADDER_BURN_IN_H / fine_h),
@@ -277,7 +278,10 @@ def _print_ladder_card(zone: ThermalZone, selection, record: list[dict],
         print(f"  {line}")
     for note in _fit_notes(chosen):
         print(f"  {note}")
-    if ladder.ljung_box(chosen.innovations, lags) < 0.05:
+    probability = ladder.ljung_box(chosen.innovations, lags)
+    if probability is None:
+        print(f"  Whiteness unavailable, no varying innovation pairs (n={chosen.n_obs}).")
+    elif probability < 0.05:
         print("  Innovations not white: time structure the network leaves out. On "
               "closed-loop data that is often the controller answering the zone's own "
               "error, or a daily driver no input carries; add the latter as a "

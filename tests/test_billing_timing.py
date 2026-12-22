@@ -433,6 +433,14 @@ def test_a_one_step_rollout_reports_and_plots(tmp_path):
     assert results.actuation[0].mean_abs_du == pytest.approx(0.75)
     assert len(_plot(s, data, tmp_path)) == 1
 
+    from neurotemplate.control.policy import build_policy, describe_policy
+    from neurotemplate.metrics.control_card import render_control_reportcard
+    cfg, sysid, nm = s["cfg"], s["sysid_cfg"], s["nm"]
+    policy = build_policy(cfg, sysid, nm, s["norm_stats"])
+    arch = describe_policy(policy, cfg, sysid, nm)
+    card = render_control_reportcard(cfg, sysid, arch, nm, results)
+    assert "Reference sensitivity unavailable" in card and "Comfort" in card
+
 
 def test_one_command_with_nothing_before_it_reports_no_effort(tmp_path):
     from control_fixtures import make_sysid_cfg

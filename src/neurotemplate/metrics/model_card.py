@@ -60,8 +60,6 @@ from neurotemplate._typing import beartype
 MAX_ROWS = 12
 #: How many worst rows a capped table shows.
 WORST_ROWS = 8
-#: A rollout drifting more than this multiple of the truth's drift is flagged.
-DRIFT_RATIO_WARN = 2.0
 
 
 # ── Header and verdict ────────────────────────────────────────────
@@ -125,12 +123,8 @@ def _verdict_section(
     else:
         lines.append("- **Physics:** no checks ran: define `synth_cfg` in nt_model.py "
                      "(`nt docs synth_cfg`).")
-    lines.append(
-        f"- **Rollout:** {len(flagged)} channel(s) ramp or drift past "
-        f"{DRIFT_RATIO_WARN:g}× the truth over {test_horizon} (Rollout)."
-        if flagged else
-        f"- **Rollout:** no channel ramps or drifts past {DRIFT_RATIO_WARN:g}× "
-        f"the truth over {test_horizon}.")
+    if flagged:
+        lines.append(f"- **Rollout:** {len(flagged)} channel(s) ramp over {test_horizon}.")
     lines += [f"- ⚠️ {w}" for w in warnings]
     lines.append(f"\nEvery instrument's full output is in `{RESULTS_DIR}/` beside this card.")
     return _section("Verdict", "\n".join(lines))
@@ -414,8 +408,7 @@ def _physics_section(results: list[ScenarioResult], hours: Optional[float],
 
 
 def _flagged(stability: list[RolloutStability]) -> list[RolloutStability]:
-    return [s for s in stability
-            if s.looks_like_ramp() or s.drift_ratio > DRIFT_RATIO_WARN]
+    return [s for s in stability if s.looks_like_ramp()]
 
 
 def _rollout_section(flagged: list[RolloutStability], test_horizon) -> Optional[str]:
@@ -423,16 +416,9 @@ def _rollout_section(flagged: list[RolloutStability], test_horizon) -> Optional[
     a ramp a short window's RMSE can hide."""
     if not flagged:
         return None
-    ramps = [s.name for s in flagged if s.looks_like_ramp()]
-    drifts = [s for s in flagged if not s.looks_like_ramp()]
-    body = [f"Over {test_horizon} rollouts; closed loop runs far longer, so free-run "
-            "a flagged channel over a long horizon before training a controller on it.\n"]
-    if ramps:
-        body.append(f"- Ramping (monotone, unlike the truth): {_names(ramps, limit=WORST_ROWS)}")
-    if drifts:
-        worst = sorted(drifts, key=lambda s: -s.drift_ratio)
-        body.append(f"- Drifting past {DRIFT_RATIO_WARN:g}× the truth: " + _names(
-            [f"{s.name} {s.drift_ratio:.1f}×" for s in worst], limit=WORST_ROWS, quote=False))
+    body = ["Nearly monotone predictions unlike the observations. "
+            "Signed error trends are in channel units per hour."]
+    body.extend(f"- {s.name} {s.error_trend_per_hour:+.3g}" for s in flagged[:WORST_ROWS])
     return _section("Rollout", "\n".join(body))
 
 
@@ -459,6 +445,7 @@ def render_reportcard(
     physics: Optional[list[ScenarioResult]] = None,
     physics_steps: Optional[int] = None,
     whiteness: Optional[list[Whiteness]] = None,
+    unavailable: Optional[list[str]] = None,
     persistence: Optional[list[ChannelMetrics]] = None,
     head_stack: Optional[HeadStack] = None,
     norm_stats: Optional[dict] = None,
@@ -497,7 +484,7 @@ def render_reportcard(
     white = whiteness or []
     flagged = _flagged(stability or [])
 
-    warnings = _outside_bounds(head_stack, test_df)
+    warnings = _outside_bounds(head_stack, test_df) + (unavailable or [])
     if norm_stats is not None:
         frozen = degenerate_mapped_columns(norm_stats, nm_mapping)
         if frozen:

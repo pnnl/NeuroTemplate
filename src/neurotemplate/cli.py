@@ -32,6 +32,7 @@ COMMANDS: dict[tuple[str, str], str] = {
     ("model", "train"):       "neurotemplate.modeling.cli.train:main",
     ("model", "batch"):       "neurotemplate.batch:model_batch",
     ("model", "load"):        "neurotemplate.modeling.cli.load:main",
+    ("model", "compare"):     "neurotemplate.modeling.cli.compare:main",
     ("data", "ladder"):       "neurotemplate.modeling.cli.data:ladder_main",
     ("data", "thermostat"):   "neurotemplate.modeling.cli.data:thermostat_main",
     ("data", "plot"):         "neurotemplate.modeling.cli.data_plot:main",
