@@ -12,13 +12,15 @@ import argparse
 import sys
 from pathlib import Path
 
+import torch
+
 from neurotemplate.control.load import load_trained_policy
 from neurotemplate.control.pipeline import evaluate_closed_loop
 from neurotemplate.control.plan import plan_on_surrogate
 from neurotemplate.metrics.control_card import render_gap_report
 from neurotemplate.control.windows import load_control_splits
 from neurotemplate.metrics.card import RESULTS_DIR
-from neurotemplate.modeling.experiment import set_seeds, set_threads
+from neurotemplate.modeling.experiment import set_seeds
 from neurotemplate.modeling.load import resolve_artifacts_dir
 
 
@@ -27,7 +29,7 @@ def gap_report(run_id: str, run_dir=None, sysid_run_dir=None, starts: int = 4) -
     `(PlanResult, markdown)`."""
     policy_node, cl_system, cfg, sysid_cfg, nm_mapping, norm_stats = load_trained_policy(
         run_id, run_dir=run_dir, sysid_run_dir=sysid_run_dir)
-    set_threads(cfg.threads)
+    torch.set_num_threads(1)
     set_seeds(cfg.seed)
     _, _, test_dfs = load_control_splits(cfg, nm_mapping)
     _, out = evaluate_closed_loop(cfg, sysid_cfg, cl_system, test_dfs, nm_mapping,

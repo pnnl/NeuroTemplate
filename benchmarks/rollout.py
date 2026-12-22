@@ -1,4 +1,4 @@
-"""PYTHONPATH=tests uv run --extra dev python benchmarks/rollout.py [--batch]
+"""PYTHONPATH=tests uv run --extra dev python benchmarks/rollout.py [--reference]
 
 Times include backward for trajectories, dev scoring for fits. Run each
 mode in a fresh interpreter so peak RSS belongs to that mode.
@@ -8,10 +8,10 @@ import statistics
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 import torch
-from test_ensemble import NM_MAPPING, _synthetic_df
-from model_fixtures import trainable_cfg
+from model_fixtures import NM_MAPPING, synthetic_df, trainable_cfg
 from neurotemplate.common.data_utils import compute_norm_stats
 from neurotemplate.modeling.experiment import fit_dynamics, set_seeds
 
@@ -30,10 +30,9 @@ def measure(label, fn):
 
 def main(root):
     torch.set_num_threads(1)
-    df = _synthetic_df(400)
+    df = synthetic_df(400)
     cfg = trainable_cfg(root, NM_MAPPING, model="nssm", predicts="value", horizon="1h",
                         batch_size=32, log2_hidden_size=5, num_layers=2, iters=10)
-    cfg.batch_known_inputs = "--batch" in sys.argv
     stats = compute_norm_stats(df, norm_type=cfg.norm_type)
 
     def fit():
@@ -57,4 +56,9 @@ def main(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        main(directory)
+        if "--reference" in sys.argv:
+            # Measure the ordinary windowed loop on the identical trained topology.
+            with patch("neurotemplate.modeling.known_inputs.prepare_steps", lambda *_: None):
+                main(directory)
+        else:
+            main(directory)

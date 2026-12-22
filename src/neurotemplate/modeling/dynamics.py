@@ -594,7 +594,7 @@ def _rollout_system(model: nn.Module, cfg: ModelingConfig,
         input_map=input_map,
     )
 
-    system = WindowedSystem(
+    return WindowedSystem(
         [node],
         name=cfg.model.upper() + " System",
         nstep_key="Y",               # rollout length from ground truth
@@ -603,8 +603,6 @@ def _rollout_system(model: nn.Module, cfg: ModelingConfig,
         # between batches. None for stateless blocks.
         init_func=make_reset_init(model),
     )
-    system.batch_known_inputs = cfg.batch_known_inputs
-    return system
 
 
 def _custom_model(cfg: ModelingConfig, nm_mapping: dict[str, list[str]],

@@ -141,21 +141,6 @@ class ModelingConfig(TimedWindows):
     seed: int = -1
     # cpu, cuda or mps. null: cuda if available, else cpu.
     device: Optional[str] = None
-    # Torch CPU threads for this run; None means one per core. These models are
-    # small enough that one thread was fastest for every family and batch size
-    # measured.
-    threads: Optional[int] = 1
-    # How many independently-seeded models train_and_evaluate trains (each at
-    # cfg.seed + i) and evaluates, reporting the min/median/max spread across
-    # them instead of a single seed's draw. 1 reproduces today's single-model
-    # behaviour exactly. Only the primary (offset-0) model's weights are
-    # logged, plotted, and rendered on the reportcard — the ensemble adds
-    # error bars around that one artifact, it does not change what you get.
-    ensemble_seeds: int = 1
-    # Standalone training only. A batch uses its single --workers budget.
-    ensemble_workers: int = 1
-    # Open-loop NSSM only. Keep ordinary stepwise arithmetic by default.
-    batch_known_inputs: bool = False
 
     # ---- LOGGING -------------------------------------------------------------
     savedir: str = field(default_factory=default_savedir)
@@ -181,18 +166,11 @@ class ModelingConfig(TimedWindows):
     synth_n_plot: int = 4
 
     def validate(self) -> None:
-        if type(self.ensemble_workers) is not int or type(self.ensemble_seeds) is not int:
-            raise ValueError("ensemble_workers and ensemble_seeds must be integers")
-        if type(self.batch_known_inputs) is not bool:
-            raise ValueError("batch_known_inputs must be true or false")
         for name in [
             "batch_size", "log2_hidden_size", "num_layers",
-            "ensemble_seeds", "ensemble_workers",
         ]:
             check_positive(self, name)
         check_positive(self, "iters")
-        if self.threads is not None:
-            check_positive(self, "threads")
 
         for name in [
             # lr=0 is valid: it mints a checkpoint without any parameter updates.

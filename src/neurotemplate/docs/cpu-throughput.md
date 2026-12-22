@@ -15,12 +15,13 @@ every 100 ms. Shared pages can be counted more than once.
 
 | Workers | Seconds | Peak MiB | Failed fits |
 |---|---|---|---|
-| 1 | 9.95, 9.89, 10.06 | 854, 864, 864 | 0 |
-| 2 | 10.23, 10.24, 10.60 | 1319, 1326, 1150 | 0 |
-| 4 | 11.48, 11.33, 11.83 | 1945, 1924, 1989 | 0 |
+| 1 | 10.54, 9.53, 10.02 | 853, 862, 854 | 0 |
+| 2 | 10.51, 10.45, 9.87 | 1311, 1314, 1313 | 0 |
+| 4 | 12.22, 12.02, 11.52 | 2141, 2241, 2240 | 0 |
 
-One worker was fastest on this small job. In a separate review measurement
-on the same hardware, eight independent MLP fits of 1,500 iterations each
+One worker had the lowest median time on this small job. In the earlier
+[PR #48 review](https://github.com/pnnl/NeuroTemplate/pull/48) on the
+same hardware, eight independent MLP fits of 1,500 iterations each
 benefited from more workers. Those trials used fresh interpreters, SQLite
 tracking, reportcards, plots and one Torch thread per process. Memory is
 sampled process-tree RSS.
@@ -38,30 +39,32 @@ a worker count.
 
 ## Known inputs in one NSSM rollout
 
-Run each mode in a fresh interpreter.
+The library automatically batches eligible open-loop inputs. The benchmark
+uses a test-only reference loop for comparison. Run each in a fresh interpreter.
 
 ```sh
+PYTHONPATH=tests uv run --extra dev python benchmarks/rollout.py --reference
 PYTHONPATH=tests uv run --extra dev python benchmarks/rollout.py
-PYTHONPATH=tests uv run --extra dev python benchmarks/rollout.py --batch
 ```
 
 The fixture uses seed 7, batch size 32, a five-minute cadence, two hidden layers
 of width 32 and value prediction. Each row shows the median and range of five
 trials after a warmup. The fit includes ten training iterations and dev scoring.
-Trajectory timings include forward and backward. Process peak RSS was 360.4 MiB
-for stepwise execution and 359.8 MiB for batched execution.
+Trajectory timings include forward and backward. Process peak RSS was 343.4 MiB
+for stepwise execution and 358.8 MiB for batched execution.
 
 | Work | Stepwise ms | Batched ms |
 |---|---|---|
-| Fit | 123.97 (121.81–126.90) | 72.11 (69.06–73.03) |
-| 1 h | 3.53 (3.52–3.59) | 1.96 (1.92–2.01) |
-| 8 h | 28.90 (28.30–29.75) | 13.82 (13.56–14.10) |
-| 24 h | 86.21 (85.75–89.13) | 41.38 (40.93–42.53) |
+| Fit | 125.40 (124.08–130.16) | 72.95 (72.74–73.39) |
+| 1 h | 3.40 (3.30–3.96) | 2.04 (1.98–2.18) |
+| 8 h | 29.48 (29.19–30.02) | 13.63 (13.35–14.06) |
+| 24 h | 88.72 (87.42–90.02) | 40.67 (40.22–41.04) |
 
 `tests/test_known_inputs.py` compares all outputs with absolute tolerance
 1e-5, parameter and input gradients with absolute and relative tolerance
 1e-5, and weights after one Adam update with absolute tolerance 1e-6 and
 relative tolerance 1e-5. It also verifies an ONNX package. These checks use
 a trained reference model. Changing the matrix batch size can alter rounding,
-which unstable recurrent systems can amplify. The optimization stays opt-in.
+which unstable recurrent systems can amplify. The library falls back to the ordinary
+loop when inputs depend on predictions.
 Linear models retain the existing behavior pending separate measurements.
