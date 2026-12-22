@@ -68,7 +68,8 @@ from neurotemplate.metrics.model_card import (
     render_reportcard as _render_reportcard,
     spread_stats,
 )
-from neurotemplate.metrics.whiteness import Whiteness, record_whiteness, whiteness_to_dict
+from neurotemplate.metrics.whiteness import Whiteness, whiteness, whiteness_to_dict
+from neurotemplate.metrics.whiteness import record_whiteness
 from neurotemplate.metrics.physics import (
     ReadoutSummary,
     ScenarioOutcome,
